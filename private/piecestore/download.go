@@ -101,7 +101,7 @@ func (client *Client) Download(ctx context.Context, limit *pb.OrderLimit, pieceP
 
 	stream := &timedDownloadStream{
 		timeout: client.config.MessageTimeout,
-		stream:  underlyingStream,
+		stream:  reuseResponses(underlyingStream),
 		cancel:  cancel,
 	}
 
