@@ -60,6 +60,11 @@ type StripeReader struct {
 	// only one goroutine calls it.
 	rebuilder    Rebuilder
 	plannedReady []int
+
+	// working memory for ReadStripes, reused across calls.
+	ready     []int
+	fecShares []infectious.Share
+	held      []*Batch
 }
 
 // NewStripeReader makes a new StripeReader using the provided map of share
@@ -357,7 +362,8 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 	// and we will lower it as we inspect the pieceSharesReceived on the bundy clock.
 	stripesFound := s.returnedStripes + maxStripes
 
-	ready := make([]int, 0, len(s.pieces))
+	ready := s.ready[:0]
+	defer func() { s.ready = ready[:0] }()
 
 	for {
 		// check if we were woken from quiescence. if so, error out.
@@ -420,8 +426,9 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 
 	// okay, we have a enough share readers ready.
 
-	// some pre-allocated working memory for erasure share calls.
-	fecShares := make([]infectious.Share, 0, len(ready))
+	// working memory for erasure share calls, reused across calls.
+	fecShares, held := s.fecShares[:0], s.held[:0]
+	defer func() { s.fecShares, s.held = fecShares[:0], held[:0] }()
 
 	// the shares are the same for every stripe in this batch, so the rebuild
 	// can be planned once for all of them.
@@ -447,18 +454,17 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 
 		outslice = out[stripeOffset : stripeOffset+s.scheme.StripeSize()]
 
-		fecShares = fecShares[:0]
-		var releases []func()
+		fecShares, held = fecShares[:0], held[:0]
 
 		for _, idx := range ready {
-			data, release, err := s.pieces[idx].buffer.ReadShare(stripe)
+			data, batch, err := s.pieces[idx].buffer.ReadShare(stripe)
 			if err != nil {
-				for _, r := range releases {
-					r()
+				for _, b := range held {
+					b.Release()
 				}
 				return nil, 0, Error.New("unexpected error: %w", err)
 			}
-			releases = append(releases, release)
+			held = append(held, batch)
 			fecShares = append(fecShares, infectious.Share{
 				Number: s.pieces[idx].shareNum,
 				Data:   data})
@@ -470,8 +476,8 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 			err = rebuilder.Rebuild(fecShares, writeShare)
 		}
 
-		for _, release := range releases {
-			release()
+		for _, b := range held {
+			b.Release()
 		}
 
 		if err != nil {

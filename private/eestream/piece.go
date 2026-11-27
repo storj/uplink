@@ -142,8 +142,8 @@ func (b *StreamingPiece) ReadSharesFrom(r io.Reader) (shareCount int, done bool)
 // the Reed Solomon Share Number, since all shares in this buffer share the same
 // Reed Solomon Share Number. If a share at shareIdx cannot be returned, it will
 // return an error, which may be a read error determined by ReadSharesFrom.
-// The release callback must be released when the share is done being read from.
-func (b *StreamingPiece) ReadShare(shareIdx int) (data []byte, release func(), err error) {
+// The returned batch must be released when the share is done being read from.
+func (b *StreamingPiece) ReadShare(shareIdx int) (data []byte, batch *Batch, err error) {
 	// first, let's see if we even have data for this unit. have we read this
 	// far yet?
 	receivedSharesSoFar := b.receivedSharesSoFar.Load()
@@ -164,7 +164,7 @@ func (b *StreamingPiece) ReadShare(shareIdx int) (data []byte, release func(), e
 	batchIdx, batchOffset := b.byteToBatch(byteOffset)
 
 	// okay, let's go find our batch
-	batch := b.batches[batchIdx].Load()
+	batch = b.batches[batchIdx].Load()
 	if batch == nil {
 		// huh! someone asked for a batch that we haven't received yet, but we
 		// checked up top. some major problem with bookkeeping happened.
@@ -183,7 +183,7 @@ func (b *StreamingPiece) ReadShare(shareIdx int) (data []byte, release func(), e
 	if debugEnabled {
 		fmt.Println("buffer reading unit", shareIdx, "from", batchIdx, batchOffset, hex.EncodeToString(data[:3]))
 	}
-	return data, batch.Release, nil
+	return data, batch, nil
 }
 
 // Err returns the last error encountered during reading.
