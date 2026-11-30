@@ -366,6 +366,10 @@ func (db *DB) GetObjectRetention(ctx context.Context, bucket, key string, versio
 // DeleteObjectOptions contains additional options for deleting objects.
 type DeleteObjectOptions struct {
 	BypassGovernanceRetention bool
+
+	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
+	// rather than as deleting nothing.
+	ReportMissingBucket bool
 }
 
 // DeleteObject deletes an object from database.
@@ -390,6 +394,7 @@ func (db *DB) DeleteObject(ctx context.Context, bucket, key string, version []by
 		EncryptedObjectKey:        []byte(encPath.Raw()),
 		Version:                   version,
 		BypassGovernanceRetention: options.BypassGovernanceRetention,
+		ReportMissingBucket:       options.ReportMissingBucket,
 	})
 	if err != nil {
 		return Object{}, err
@@ -751,6 +756,10 @@ type DownloadOptions struct {
 	Range StreamRange
 
 	ServerSideCopy bool
+
+	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
+	// rather than as a missing object.
+	ReportMissingBucket bool
 }
 
 // DownloadInfo contains response for DownloadObject.
@@ -779,11 +788,12 @@ func (db *DB) DownloadObject(ctx context.Context, bucket, key string, version []
 	}
 
 	resp, err := db.metainfo.DownloadObject(ctx, DownloadObjectParams{
-		Bucket:             []byte(bucket),
-		EncryptedObjectKey: []byte(encPath.Raw()),
-		Version:            version,
-		Range:              options.Range,
-		ServerSideCopy:     options.ServerSideCopy,
+		Bucket:              []byte(bucket),
+		EncryptedObjectKey:  []byte(encPath.Raw()),
+		Version:             version,
+		Range:               options.Range,
+		ServerSideCopy:      options.ServerSideCopy,
+		ReportMissingBucket: options.ReportMissingBucket,
 	})
 	if err != nil {
 		return DownloadInfo{}, err
@@ -841,8 +851,20 @@ func (db *DB) ListSegments(ctx context.Context, params ListSegmentsParams) (resp
 	return result, nil
 }
 
+// GetObjectOptions contains additional options for GetObjectWithOptions.
+type GetObjectOptions struct {
+	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
+	// rather than as a missing object.
+	ReportMissingBucket bool
+}
+
 // GetObject returns information about an object.
 func (db *DB) GetObject(ctx context.Context, bucket, key string, version []byte) (info Object, err error) {
+	return db.GetObjectWithOptions(ctx, bucket, key, version, GetObjectOptions{})
+}
+
+// GetObjectWithOptions returns information about an object.
+func (db *DB) GetObjectWithOptions(ctx context.Context, bucket, key string, version []byte, options GetObjectOptions) (info Object, err error) {
 	defer mon.Task()(&ctx)(&err)
 
 	if bucket == "" {
@@ -863,6 +885,7 @@ func (db *DB) GetObject(ctx context.Context, bucket, key string, version []byte)
 		EncryptedObjectKey:         []byte(encPath.Raw()),
 		Version:                    version,
 		RedundancySchemePerSegment: true,
+		ReportMissingBucket:        options.ReportMissingBucket,
 	})
 	if err != nil {
 		return Object{}, err

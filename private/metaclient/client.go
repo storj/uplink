@@ -350,6 +350,10 @@ type GetObjectParams struct {
 	Version            []byte
 
 	RedundancySchemePerSegment bool
+
+	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
+	// rather than as a missing object.
+	ReportMissingBucket bool
 }
 
 func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGetRequest {
@@ -359,6 +363,7 @@ func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGet
 		EncryptedObjectKey:         params.EncryptedObjectKey,
 		ObjectVersion:              params.Version,
 		RedundancySchemePerSegment: params.RedundancySchemePerSegment,
+		ReportMissingBucket:        params.ReportMissingBucket,
 	}
 }
 
@@ -836,6 +841,10 @@ type BeginDeleteObjectParams struct {
 	StreamID                  storj.StreamID
 	Status                    int32
 	BypassGovernanceRetention bool
+
+	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
+	// rather than as deleting nothing.
+	ReportMissingBucket bool
 }
 
 func (params *BeginDeleteObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectBeginDeleteRequest {
@@ -847,6 +856,7 @@ func (params *BeginDeleteObjectParams) toRequest(header *pb.RequestHeader) *pb.O
 		StreamId:                  &params.StreamID,
 		Status:                    params.Status,
 		BypassGovernanceRetention: params.BypassGovernanceRetention,
+		ReportMissingBucket:       params.ReportMissingBucket,
 	}
 }
 
@@ -1589,16 +1599,21 @@ type DownloadObjectParams struct {
 	Range StreamRange
 
 	ServerSideCopy bool
+
+	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
+	// rather than as a missing object.
+	ReportMissingBucket bool
 }
 
 func (params *DownloadObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectDownloadRequest {
 	return &pb.ObjectDownloadRequest{
-		Header:             header,
-		Bucket:             params.Bucket,
-		EncryptedObjectKey: params.EncryptedObjectKey,
-		ObjectVersion:      params.Version,
-		Range:              params.Range.toProto(),
-		ServerSideCopy:     params.ServerSideCopy,
+		Header:              header,
+		Bucket:              params.Bucket,
+		EncryptedObjectKey:  params.EncryptedObjectKey,
+		ObjectVersion:       params.Version,
+		Range:               params.Range.toProto(),
+		ServerSideCopy:      params.ServerSideCopy,
+		ReportMissingBucket: params.ReportMissingBucket,
 	}
 }
 

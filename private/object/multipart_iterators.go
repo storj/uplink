@@ -109,7 +109,7 @@ func ListUploadParts(ctx context.Context, project *uplink.Project, bucket, key, 
 
 // ListObjectParts returns an iterator over the parts of a committed object version, or of its
 // latest version if version is nil. The segments of an object that wasn't uploaded in parts are
-// in part 0.
+// in part 0. A missing bucket is reported as ErrBucketNotFound.
 func ListObjectParts(ctx context.Context, project *uplink.Project, bucket, key string, version []byte, options *uplink.ListUploadPartsOptions) (_ *VersionedPartIterator, err error) {
 	defer mon.Task()(&ctx)(&err)
 
@@ -119,7 +119,7 @@ func ListObjectParts(ctx context.Context, project *uplink.Project, bucket, key s
 	}
 	defer func() { err = errs.Combine(err, db.Close()) }()
 
-	obj, err := db.GetObject(ctx, bucket, key, version)
+	obj, err := db.GetObjectWithOptions(ctx, bucket, key, version, metaclient.GetObjectOptions{ReportMissingBucket: true})
 	if err != nil {
 		return nil, packageConvertKnownErrors(err, bucket, key)
 	}

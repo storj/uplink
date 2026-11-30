@@ -316,8 +316,16 @@ func GetObjectIPSummary(ctx context.Context, config uplink.Config, access *uplin
 	return summary, packageError.Wrap(err)
 }
 
+// StatObjectOptions contains additional options for StatObjectWithOptions.
+type StatObjectOptions = metaclient.GetObjectOptions
+
 // StatObject returns information about an object at the specific key and version.
 func StatObject(ctx context.Context, project *uplink.Project, bucket, key string, version []byte) (info *VersionedObject, err error) {
+	return StatObjectWithOptions(ctx, project, bucket, key, version, StatObjectOptions{})
+}
+
+// StatObjectWithOptions returns information about an object at the specific key and version.
+func StatObjectWithOptions(ctx context.Context, project *uplink.Project, bucket, key string, version []byte, options StatObjectOptions) (info *VersionedObject, err error) {
 	defer mon.Task()(&ctx)(&err)
 
 	db, err := dialMetainfoDB(ctx, project)
@@ -326,7 +334,7 @@ func StatObject(ctx context.Context, project *uplink.Project, bucket, key string
 	}
 	defer func() { err = errs.Combine(err, db.Close()) }()
 
-	obj, err := db.GetObject(ctx, bucket, key, version)
+	obj, err := db.GetObjectWithOptions(ctx, bucket, key, version, options)
 	if err != nil {
 		return nil, packageConvertKnownErrors(err, bucket, key)
 	}
@@ -513,6 +521,10 @@ type DownloadObjectOptions struct {
 	Length int64
 
 	ServerSideCopy bool
+
+	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
+	// rather than as a missing object.
+	ReportMissingBucket bool
 }
 
 // DownloadObject starts a download from the specific key and version. If version is empty latest object will be downloaded.
@@ -526,8 +538,9 @@ func DownloadObject(ctx context.Context, project *uplink.Project, bucket, key st
 			return nil, packageError.Wrap(err)
 		}
 		opts = &metaclient.DownloadOptions{
-			Range:          sr,
-			ServerSideCopy: options.ServerSideCopy,
+			Range:               sr,
+			ServerSideCopy:      options.ServerSideCopy,
+			ReportMissingBucket: options.ReportMissingBucket,
 		}
 	}
 

@@ -94,6 +94,71 @@ func TestStatObject(t *testing.T) {
 	})
 }
 
+// TestReportMissingBucket checks that the operations that can report a missing bucket do so when
+// asked, rather than report a missing object or deleting nothing, and only then.
+func TestReportMissingBucket(t *testing.T) {
+	testplanet.Run(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 0, UplinkCount: 1,
+	}, func(t *testing.T, ctx *testcontext.Context, planet *testplanet.Planet) {
+		const bucketName, missingBucket, objectKey = "test-bucket", "missing-bucket", "test-object"
+		require.NoError(t, planet.Uplinks[0].CreateBucket(ctx, planet.Satellites[0], bucketName))
+
+		project, err := planet.Uplinks[0].OpenProject(ctx, planet.Satellites[0])
+		require.NoError(t, err)
+		defer ctx.Check(project.Close)
+
+		t.Run("StatObject", func(t *testing.T) {
+			_, err := object.StatObject(ctx, project, missingBucket, objectKey, nil)
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+
+			report := object.StatObjectOptions{ReportMissingBucket: true}
+			_, err = object.StatObjectWithOptions(ctx, project, missingBucket, objectKey, nil, report)
+			require.ErrorIs(t, err, uplink.ErrBucketNotFound)
+			_, err = object.StatObjectWithOptions(ctx, project, bucketName, objectKey, nil, report)
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+		})
+
+		t.Run("DownloadObject", func(t *testing.T) {
+			_, err := object.DownloadObject(ctx, project, missingBucket, objectKey, nil, &object.DownloadObjectOptions{Length: -1})
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+
+			report := &object.DownloadObjectOptions{Length: -1, ReportMissingBucket: true}
+			_, err = object.DownloadObject(ctx, project, missingBucket, objectKey, nil, report)
+			require.ErrorIs(t, err, uplink.ErrBucketNotFound)
+			_, err = object.DownloadObject(ctx, project, bucketName, objectKey, nil, report)
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+		})
+
+		t.Run("DeleteObject", func(t *testing.T) {
+			// Deleting nothing succeeds, even from a missing bucket, unless asked.
+			deleted, err := object.DeleteObject(ctx, project, missingBucket, objectKey, nil, nil)
+			require.NoError(t, err)
+			require.Nil(t, deleted)
+
+			report := &object.DeleteObjectOptions{ReportMissingBucket: true}
+			_, err = object.DeleteObject(ctx, project, missingBucket, objectKey, nil, report)
+			require.ErrorIs(t, err, uplink.ErrBucketNotFound)
+			deleted, err = object.DeleteObject(ctx, project, bucketName, objectKey, nil, report)
+			require.NoError(t, err)
+			require.Nil(t, deleted)
+		})
+
+		t.Run("ListObjectParts", func(t *testing.T) {
+			// It always reports a missing bucket.
+			_, err := object.ListObjectParts(ctx, project, missingBucket, objectKey, nil, nil)
+			require.ErrorIs(t, err, uplink.ErrBucketNotFound)
+			_, err = object.ListObjectParts(ctx, project, bucketName, objectKey, nil, nil)
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+		})
+
+		// An existing object is found as before.
+		require.NoError(t, planet.Uplinks[0].Upload(ctx, planet.Satellites[0], bucketName, objectKey, testrand.Bytes(memory.KiB)))
+		info, err := object.StatObjectWithOptions(ctx, project, bucketName, objectKey, nil, object.StatObjectOptions{ReportMissingBucket: true})
+		require.NoError(t, err)
+		require.Equal(t, objectKey, info.Key)
+	})
+}
+
 func TestCommitUpload(t *testing.T) {
 	testplanet.Run(t, testplanet.Config{
 		SatelliteCount: 1, StorageNodeCount: 0, UplinkCount: 1,
