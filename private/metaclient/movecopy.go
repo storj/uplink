@@ -38,6 +38,7 @@ type CopyObjectOptions struct {
 	IfNoneMatch     []string
 	IfMatch         []string
 	IfMatchStreamID storj.StreamID
+	UserData        func(source *Object) (ObjectUserData, error)
 }
 
 // CopyObject atomically copies object to a different bucket or/and key. Source object version can be specified.
@@ -63,13 +64,34 @@ func (db *DB) CopyObject(ctx context.Context, sourceBucket, sourceKey string, so
 		return nil, errs.Wrap(err)
 	}
 
-	response, err := db.metainfo.BeginCopyObject(ctx, BeginCopyObjectParams{
-		Bucket:                []byte(sourceBucket),
-		EncryptedObjectKey:    []byte(sourceEncKey.Raw()),
-		Version:               sourceVersion,
-		NewBucket:             []byte(targetBucket),
-		NewEncryptedObjectKey: []byte(targetEncKey.Raw()),
-	})
+	// With UserData, the new metadata includes the sizes of the source's segments, so the source
+	// is read first, and the copy is of the version read. If a write replaces the latest version
+	// in between, that version is gone, so the latest is read again, a few times.
+	const sourceAttempts = 3
+	var source Object
+	var response BeginCopyObjectResponse
+	for attempt := 1; ; attempt++ {
+		version := sourceVersion
+		if opts.UserData != nil {
+			source, err = db.GetObject(ctx, sourceBucket, sourceKey, sourceVersion)
+			if err != nil {
+				return nil, errs.Wrap(err)
+			}
+			version = source.StreamVersionID
+		}
+
+		response, err = db.metainfo.BeginCopyObject(ctx, BeginCopyObjectParams{
+			Bucket:                []byte(sourceBucket),
+			EncryptedObjectKey:    []byte(sourceEncKey.Raw()),
+			Version:               version,
+			NewBucket:             []byte(targetBucket),
+			NewEncryptedObjectKey: []byte(targetEncKey.Raw()),
+		})
+		replaced := opts.UserData != nil && sourceVersion == nil && ErrObjectNotFound.Has(convertErrors(err))
+		if !replaced || attempt == sourceAttempts {
+			break
+		}
+	}
 	if err != nil {
 		return nil, errs.Wrap(err)
 	}
@@ -88,11 +110,6 @@ func (db *DB) CopyObject(ctx context.Context, sourceBucket, sourceKey string, so
 		return nil, errs.Wrap(err)
 	}
 
-	newMetadataEncryptedKey, newMetadataKeyNonce, err := db.reencryptMetadataKey(response.EncryptedMetadataKey, response.EncryptedMetadataKeyNonce, oldDerivedKey, newDerivedKey)
-	if err != nil {
-		return nil, errs.Wrap(err)
-	}
-
 	newKeys, err := db.reencryptKeys(response.SegmentKeys, oldDerivedKey, newDerivedKey)
 	if err != nil {
 		return nil, errs.Wrap(err)
@@ -102,11 +119,30 @@ func (db *DB) CopyObject(ctx context.Context, sourceBucket, sourceKey string, so
 		StreamID:              response.StreamID,
 		NewBucket:             []byte(targetBucket),
 		NewEncryptedObjectKey: []byte(targetEncKey.Raw()),
-		NewEncryptedUserData: EncryptedUserData{
+		NewSegmentKeys:        newKeys,
+	}
+	if opts.UserData != nil {
+		userData, err := opts.UserData(&source)
+		if err != nil {
+			return nil, errs.Wrap(err)
+		}
+		if err := userData.Checksum.Validate(); err != nil {
+			return nil, ErrInvalidChecksum.Wrap(err)
+		}
+		params.NewEncryptedUserData, err = db.encryptUserData(targetBucket, targetKey, source, userData)
+		if err != nil {
+			return nil, errs.Wrap(err)
+		}
+		params.OverrideMetadata = true
+	} else {
+		newMetadataEncryptedKey, newMetadataKeyNonce, err := db.reencryptMetadataKey(response.EncryptedMetadataKey, response.EncryptedMetadataKeyNonce, oldDerivedKey, newDerivedKey)
+		if err != nil {
+			return nil, errs.Wrap(err)
+		}
+		params.NewEncryptedUserData = EncryptedUserData{
 			EncryptedMetadataNonce:        newMetadataKeyNonce,
 			EncryptedMetadataEncryptedKey: newMetadataEncryptedKey,
-		},
-		NewSegmentKeys: newKeys,
+		}
 	}
 	if !reflect.DeepEqual(opts, (CopyObjectOptions{})) {
 		params.Retention = opts.Retention

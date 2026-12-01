@@ -118,6 +118,8 @@ type UpdateObjectMetadataOptions struct {
 	// existing user data includes additional fields (for example, the ETag or checksum) to prevent
 	// the unintentional removal of user data set by the private API.
 	CustomOnly bool
+
+	Version []byte
 }
 
 // UpdateObjectMetadata replaces the custom metadata for the object at the specific key with newMetadata.
@@ -149,9 +151,12 @@ func (db *DB) UpdateObjectMetadata(ctx context.Context, bucket, key string, user
 	//      and copy it to the new metadata.
 	//   2. Retrieve the object's encryption parameters
 	//      and use them for encrypting the new metadata.
+	// With a version, the update is of that version, which the satellite only updates if it's
+	// the latest.
 	objectInfo, err := db.metainfo.GetObject(ctx, GetObjectParams{
 		Bucket:                     []byte(bucket),
 		EncryptedObjectKey:         []byte(encPath.Raw()),
+		Version:                    opts.Version,
 		RedundancySchemePerSegment: true,
 	})
 	if err != nil {
@@ -163,11 +168,37 @@ func (db *DB) UpdateObjectMetadata(ctx context.Context, bucket, key string, user
 		return errs.Wrap(err)
 	}
 
+	if opts.CustomOnly {
+		userData = ObjectUserData{Custom: userData.Custom}
+	}
+	encryptedUserData, err := db.encryptUserData(bucket, key, object, userData)
+	if err != nil {
+		return errs.Wrap(err)
+	}
+
+	return db.metainfo.UpdateObjectMetadata(ctx, UpdateObjectMetadataParams{
+		Bucket:             []byte(bucket),
+		EncryptedObjectKey: []byte(encPath.Raw()),
+		StreamID:           object.Stream.ID,
+		EncryptedUserData:  encryptedUserData,
+		Includes: &ObjectUserDataIncludes{
+			Custom:   true,
+			ETag:     !opts.CustomOnly,
+			Checksum: !opts.CustomOnly,
+		},
+	})
+}
+
+// encryptUserData encrypts userData for the object at bucket and key, which has the segments and
+// cipher suite of object, with a new metadata key.
+func (db *DB) encryptUserData(bucket, key string, object Object, userData ObjectUserData) (EncryptedUserData, error) {
+	cipherSuite := object.CipherSuite
+
 	metadataBytes, err := pb.Marshal(&pb.SerializableMeta{
 		UserDefined: userData.Custom,
 	})
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
 	streamInfo, err := pb.Marshal(&pb.StreamInfo{
@@ -176,38 +207,37 @@ func (db *DB) UpdateObjectMetadata(ctx context.Context, bucket, key string, user
 		Metadata:        metadataBytes,
 	})
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
 	derivedKey, err := encryption.DeriveContentKey(bucket, paths.NewUnencrypted(key), db.encStore)
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
 	var metadataKey storj.Key
 	// generate random key for encrypting the segment's content
 	_, err = rand.Read(metadataKey[:])
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
 	var encryptedKeyNonce storj.Nonce
 	// generate random nonce for encrypting the metadata key
 	_, err = rand.Read(encryptedKeyNonce[:])
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
-	encryptionParameters := objectInfo.EncryptionParameters
-	encryptedKey, err := encryption.EncryptKey(&metadataKey, encryptionParameters.CipherSuite, derivedKey, &encryptedKeyNonce)
+	encryptedKey, err := encryption.EncryptKey(&metadataKey, cipherSuite, derivedKey, &encryptedKeyNonce)
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
 	// encrypt metadata with the content encryption key and zero nonce.
-	encryptedStreamInfo, err := encryption.Encrypt(streamInfo, encryptionParameters.CipherSuite, &metadataKey, &storj.Nonce{})
+	encryptedStreamInfo, err := encryption.Encrypt(streamInfo, cipherSuite, &metadataKey, &storj.Nonce{})
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
 	// TODO should we commit StreamMeta or commit only encrypted StreamInfo
@@ -215,48 +245,36 @@ func (db *DB) UpdateObjectMetadata(ctx context.Context, bucket, key string, user
 		EncryptedStreamInfo: encryptedStreamInfo,
 	})
 	if err != nil {
-		return errs.Wrap(err)
+		return EncryptedUserData{}, errs.Wrap(err)
 	}
 
 	var encryptedETag, encryptedChecksum []byte
-	if !opts.CustomOnly {
-		if len(userData.ETag) > 0 {
-			encryptedETag, err = encryption.Encrypt(userData.ETag, encryptionParameters.CipherSuite, &metadataKey, &storj.Nonce{1})
-			if err != nil {
-				return errs.Wrap(err)
-			}
-		}
-
-		// encryption.Encrypt returns a non-nil value even for empty inputs.
-		// Only encrypt when a checksum is present to prevent sending a non-nil
-		// checksum alongside a zero checksum algorithm.
-		if len(userData.Checksum.Value) > 0 {
-			encryptedChecksum, err = encryption.Encrypt(userData.Checksum.Value, encryptionParameters.CipherSuite, &metadataKey, &storj.Nonce{2})
-			if err != nil {
-				return errs.Wrap(err)
-			}
+	if len(userData.ETag) > 0 {
+		encryptedETag, err = encryption.Encrypt(userData.ETag, cipherSuite, &metadataKey, &storj.Nonce{1})
+		if err != nil {
+			return EncryptedUserData{}, errs.Wrap(err)
 		}
 	}
 
-	return db.metainfo.UpdateObjectMetadata(ctx, UpdateObjectMetadataParams{
-		Bucket:             []byte(bucket),
-		EncryptedObjectKey: []byte(encPath.Raw()),
-		StreamID:           object.Stream.ID,
-		EncryptedUserData: EncryptedUserData{
-			EncryptedMetadata:             streamMetaBytes,
-			EncryptedMetadataEncryptedKey: encryptedKey,
-			EncryptedMetadataNonce:        encryptedKeyNonce,
-			EncryptedETag:                 encryptedETag,
-			ChecksumAlgorithm:             userData.Checksum.Algorithm,
-			IsChecksumComposite:           userData.Checksum.IsComposite,
-			EncryptedChecksum:             encryptedChecksum,
-		},
-		Includes: &ObjectUserDataIncludes{
-			Custom:   true,
-			ETag:     !opts.CustomOnly,
-			Checksum: !opts.CustomOnly,
-		},
-	})
+	// encryption.Encrypt returns a non-nil value even for empty inputs.
+	// Only encrypt when a checksum is present to prevent sending a non-nil
+	// checksum alongside a zero checksum algorithm.
+	if len(userData.Checksum.Value) > 0 {
+		encryptedChecksum, err = encryption.Encrypt(userData.Checksum.Value, cipherSuite, &metadataKey, &storj.Nonce{2})
+		if err != nil {
+			return EncryptedUserData{}, errs.Wrap(err)
+		}
+	}
+
+	return EncryptedUserData{
+		EncryptedMetadata:             streamMetaBytes,
+		EncryptedMetadataEncryptedKey: encryptedKey,
+		EncryptedMetadataNonce:        encryptedKeyNonce,
+		EncryptedETag:                 encryptedETag,
+		ChecksumAlgorithm:             userData.Checksum.Algorithm,
+		IsChecksumComposite:           userData.Checksum.IsComposite,
+		EncryptedChecksum:             encryptedChecksum,
+	}, nil
 }
 
 // SetObjectLegalHold sets a legal hold configuration for the object at the specific key and version ID.

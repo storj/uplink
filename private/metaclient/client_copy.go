@@ -101,6 +101,7 @@ type FinishCopyObjectParams struct {
 	IfNoneMatch           []string
 	IfMatch               []string
 	IfMatchStreamID       storj.StreamID
+	OverrideMetadata      bool
 }
 
 func (params *FinishCopyObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectFinishCopyRequest {
@@ -124,10 +125,17 @@ func (params *FinishCopyObjectParams) toRequest(header *pb.RequestHeader) *pb.Ob
 		NewEncryptedMetadataKeyNonce: params.NewEncryptedUserData.EncryptedMetadataNonce,
 		NewEncryptedMetadataKey:      params.NewEncryptedUserData.EncryptedMetadataEncryptedKey,
 		NewSegmentKeys:               keys,
+		OverrideMetadata:             params.OverrideMetadata,
 		LegalHold:                    params.LegalHold,
 		IfNoneMatch:                  params.IfNoneMatch,
 		IfMatch:                      params.IfMatch,
 		IfMatchStreamId:              optionalStreamID(params.IfMatchStreamID),
+	}
+	if params.OverrideMetadata {
+		request.NewEncryptedEtag = params.NewEncryptedUserData.EncryptedETag
+		request.NewChecksumAlgorithm = pb.ObjectChecksumAlgorithm(params.NewEncryptedUserData.ChecksumAlgorithm)
+		request.NewIsChecksumComposite = params.NewEncryptedUserData.IsChecksumComposite
+		request.NewEncryptedChecksum = params.NewEncryptedUserData.EncryptedChecksum
 	}
 	if params.Retention != (Retention{}) {
 		request.Retention = &pb.Retention{

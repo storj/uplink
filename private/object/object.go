@@ -211,6 +211,7 @@ type CopyObjectOptions struct {
 	IfNoneMatch     []string
 	IfMatch         []string
 	IfMatchStreamID storj.StreamID
+	UserData        func(source *VersionedObject) (metaclient.ObjectUserData, error)
 }
 
 // Info returns the last information about the uploaded object.
@@ -592,6 +593,11 @@ func CopyObject(ctx context.Context, project *uplink.Project, sourceBucket, sour
 		metaOpts.IfNoneMatch = options.IfNoneMatch
 		metaOpts.IfMatch = options.IfMatch
 		metaOpts.IfMatchStreamID = options.IfMatchStreamID
+		if options.UserData != nil {
+			metaOpts.UserData = func(source *metaclient.Object) (metaclient.ObjectUserData, error) {
+				return options.UserData(convertObject(source))
+			}
+		}
 	}
 	obj, err := db.CopyObject(ctx, sourceBucket, sourceKey, sourceVersion, targetBucket, targetKey, metaOpts)
 	if err != nil {
@@ -685,6 +691,16 @@ func GetObjectRetention(ctx context.Context, project *uplink.Project, bucket, ke
 // of them, read the current values first (e.g. with StatObject) and pass the ones to keep in newMetadata.
 // Satellites that predate checksum support silently ignore the checksum.
 func UpdateObjectMetadata(ctx context.Context, project *uplink.Project, bucket, key string, newMetadata metaclient.ObjectUserData) (err error) {
+	return UpdateObjectMetadataWithOptions(ctx, project, bucket, key, newMetadata, UpdateObjectMetadataOptions{})
+}
+
+// UpdateObjectMetadataOptions contains additional options for UpdateObjectMetadataWithOptions.
+type UpdateObjectMetadataOptions = metaclient.UpdateObjectMetadataOptions
+
+// UpdateObjectMetadataWithOptions replaces the custom metadata for the object at the specific key
+// with newMetadata, like UpdateObjectMetadata, with options. With options.Version, it only updates
+// that version, and fails with ErrObjectNotFound if it was replaced or deleted.
+func UpdateObjectMetadataWithOptions(ctx context.Context, project *uplink.Project, bucket, key string, newMetadata metaclient.ObjectUserData, options UpdateObjectMetadataOptions) (err error) {
 	defer mon.Task()(&ctx)(&err)
 
 	db, err := dialMetainfoDB(ctx, project)
@@ -693,7 +709,7 @@ func UpdateObjectMetadata(ctx context.Context, project *uplink.Project, bucket, 
 	}
 	defer func() { err = errs.Combine(err, db.Close()) }()
 
-	err = db.UpdateObjectMetadata(ctx, bucket, key, newMetadata, metaclient.UpdateObjectMetadataOptions{})
+	err = db.UpdateObjectMetadata(ctx, bucket, key, newMetadata, options)
 	if err != nil {
 		return packageConvertKnownErrors(err, bucket, key)
 	}

@@ -1192,6 +1192,92 @@ func TestCopyObject(t *testing.T) {
 	})
 }
 
+func TestCopyObjectUserData(t *testing.T) {
+	testplanet.Run(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 0, UplinkCount: 1,
+		Reconfigure: testplanet.Reconfigure{
+			Satellite: func(log *zap.Logger, index int, config *satellite.Config) {
+				config.Metainfo.ChecksumsEnabled = true
+			},
+		},
+	}, func(t *testing.T, ctx *testcontext.Context, planet *testplanet.Planet) {
+		project, err := planet.Uplinks[0].OpenProject(ctx, planet.Satellites[0])
+		require.NoError(t, err)
+		defer ctx.Check(project.Close)
+
+		bucketName := testrand.BucketName()
+		require.NoError(t, planet.Uplinks[0].CreateBucket(ctx, planet.Satellites[0], bucketName))
+		require.NoError(t, bucket.SetBucketVersioning(ctx, project, bucketName, true))
+
+		checksum := metaclient.ObjectChecksum{
+			Algorithm: storj.ObjectChecksumAlgorithmCRC32,
+			Value:     []byte("checksum"),
+		}
+		upload := func(key string, data []byte, custom uplink.CustomMetadata, etag string) *object.VersionedObject {
+			upload, err := object.UploadObject(ctx, project, bucketName, key, nil)
+			require.NoError(t, err)
+			_, err = upload.Write(data)
+			require.NoError(t, err)
+			require.NoError(t, upload.SetCustomMetadata(ctx, custom))
+			require.NoError(t, upload.SetETag(ctx, []byte(etag)))
+			require.NoError(t, upload.SetChecksum(checksum))
+			require.NoError(t, upload.Commit())
+			return upload.Info()
+		}
+
+		firstData := testrand.Bytes(memory.KiB)
+		first := upload("source", firstData, uplink.CustomMetadata{"version": "first"}, "first")
+		upload("source", testrand.Bytes(memory.KiB), uplink.CustomMetadata{"version": "second"}, "second")
+
+		newMetadata := uplink.CustomMetadata{"version": "first", "added": "yes"}
+		var called int
+		copied, err := object.CopyObject(ctx, project, bucketName, "source", first.Version, bucketName, "copy", object.CopyObjectOptions{
+			UserData: func(source *object.VersionedObject) (metaclient.ObjectUserData, error) {
+				called++
+				// It's the version that's copied.
+				require.Equal(t, first.StreamVersionID, source.StreamVersionID)
+				require.Equal(t, uplink.CustomMetadata{"version": "first"}, source.Custom)
+				require.Equal(t, []byte("first"), source.ETag)
+				require.Equal(t, checksum, source.Checksum)
+				return metaclient.ObjectUserData{Custom: newMetadata, ETag: []byte("copied"), Checksum: source.Checksum}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, called)
+		require.Equal(t, newMetadata, copied.Custom)
+		require.Equal(t, []byte("copied"), copied.ETag)
+
+		stat, err := object.StatObject(ctx, project, bucketName, "copy", nil)
+		require.NoError(t, err)
+		require.Equal(t, newMetadata, stat.Custom)
+		require.Equal(t, []byte("copied"), stat.ETag)
+		require.Equal(t, checksum, stat.Checksum)
+		data, err := planet.Uplinks[0].Download(ctx, planet.Satellites[0], bucketName, "copy")
+		require.NoError(t, err)
+		require.Equal(t, firstData, data)
+
+		// Without a version, it's the latest version that's copied.
+		_, err = object.CopyObject(ctx, project, bucketName, "source", nil, bucketName, "copy-latest", object.CopyObjectOptions{
+			UserData: func(source *object.VersionedObject) (metaclient.ObjectUserData, error) {
+				require.Equal(t, uplink.CustomMetadata{"version": "second"}, source.Custom)
+				return metaclient.ObjectUserData{Custom: source.Custom, ETag: source.ETag}, nil
+			},
+		})
+		require.NoError(t, err)
+
+		// An error from UserData fails the copy before it's made.
+		errUserData := errs.New("no metadata")
+		_, err = object.CopyObject(ctx, project, bucketName, "source", nil, bucketName, "failed", object.CopyObjectOptions{
+			UserData: func(source *object.VersionedObject) (metaclient.ObjectUserData, error) {
+				return metaclient.ObjectUserData{}, errUserData
+			},
+		})
+		require.ErrorIs(t, err, errUserData)
+		_, err = object.StatObject(ctx, project, bucketName, "failed", nil)
+		require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+	})
+}
+
 func TestCopyObjectWithObjectLock(t *testing.T) {
 	testplanet.Run(t, testplanet.Config{
 		SatelliteCount: 1, StorageNodeCount: 4, UplinkCount: 1,
@@ -2821,6 +2907,133 @@ type mockUpdateMetadataClient struct {
 
 func (client *mockUpdateMetadataClient) UpdateObjectMetadata(ctx context.Context, req *pb.UpdateObjectMetadataRequest) (*pb.UpdateObjectMetadataResponse, error) {
 	return nil, rpcstatus.Error(rpcstatus.InsufficientObjectMetadataIncludes, "")
+}
+
+func TestUpdateObjectMetadataVersion(t *testing.T) {
+	testplanet.Run(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 0, UplinkCount: 1,
+	}, func(t *testing.T, ctx *testcontext.Context, planet *testplanet.Planet) {
+		project, err := planet.Uplinks[0].OpenProject(ctx, planet.Satellites[0])
+		require.NoError(t, err)
+		defer ctx.Check(project.Close)
+
+		// In an unversioned bucket, the first version is gone once the second replaces it. In a
+		// versioned bucket, it stays, but isn't the latest, which the satellite checks.
+		for _, versioned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("versioned=%t", versioned), func(t *testing.T) {
+				bucketName := testrand.BucketName()
+				require.NoError(t, planet.Uplinks[0].CreateBucket(ctx, planet.Satellites[0], bucketName))
+				if versioned {
+					require.NoError(t, bucket.SetBucketVersioning(ctx, project, bucketName, true))
+				}
+
+				require.NoError(t, planet.Uplinks[0].Upload(ctx, planet.Satellites[0], bucketName, "key", testrand.Bytes(100)))
+				first, err := object.StatObject(ctx, project, bucketName, "key", nil)
+				require.NoError(t, err)
+				require.NoError(t, planet.Uplinks[0].Upload(ctx, planet.Satellites[0], bucketName, "key", testrand.Bytes(100)))
+				second, err := object.StatObject(ctx, project, bucketName, "key", nil)
+				require.NoError(t, err)
+
+				update := func(version []byte) error {
+					return object.UpdateObjectMetadataWithOptions(ctx, project, bucketName, "key", metaclient.ObjectUserData{
+						Custom: uplink.CustomMetadata{"updated": "yes"},
+					}, metaclient.UpdateObjectMetadataOptions{Version: version})
+				}
+
+				// The first version isn't the latest anymore.
+				require.ErrorIs(t, update(first.StreamVersionID), uplink.ErrObjectNotFound)
+				stat, err := object.StatObject(ctx, project, bucketName, "key", nil)
+				require.NoError(t, err)
+				require.Empty(t, stat.Custom)
+				if versioned {
+					old, err := object.StatObject(ctx, project, bucketName, "key", first.Version)
+					require.NoError(t, err)
+					require.Empty(t, old.Custom)
+				}
+
+				require.NoError(t, update(second.StreamVersionID))
+				stat, err = object.StatObject(ctx, project, bucketName, "key", nil)
+				require.NoError(t, err)
+				require.Equal(t, uplink.CustomMetadata{"updated": "yes"}, stat.Custom)
+			})
+		}
+	})
+}
+
+func TestCopyObjectUserDataSourceReplaced(t *testing.T) {
+	testplanet.Run(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 0, UplinkCount: 1,
+	}, func(t *testing.T, ctx *testcontext.Context, planet *testplanet.Planet) {
+		sat, up := planet.Satellites[0], planet.Uplinks[0]
+		project, err := up.OpenProject(ctx, sat)
+		require.NoError(t, err)
+		defer ctx.Check(project.Close)
+
+		bucketName := testrand.BucketName()
+		require.NoError(t, up.CreateBucket(ctx, sat, bucketName))
+		require.NoError(t, up.Upload(ctx, sat, bucketName, "source", testrand.Bytes(100)))
+
+		// copySource copies the source to dstBucket with UserData, calling before before each
+		// BeginCopyObject request, and returns how many it sent. A write of the source in before
+		// replaces it after the copy read it, which removes the version read from the unversioned
+		// bucket.
+		copySource := func(dstBucket string, before func(begins int)) (begins int, err error) {
+			wrapCtx := testuplink.WithDRPCMetainfoClientWrapper(ctx, func(inner pb.DRPCMetainfoClient) pb.DRPCMetainfoClient {
+				return &beforeBeginCopyClient{DRPCMetainfoClient: inner, before: func() {
+					begins++
+					before(begins)
+				}}
+			})
+			_, err = object.CopyObject(wrapCtx, project, bucketName, "source", nil, dstBucket, "copy", object.CopyObjectOptions{
+				UserData: func(source *object.VersionedObject) (metaclient.ObjectUserData, error) {
+					return metaclient.ObjectUserData{Custom: source.Custom}, nil
+				},
+			})
+			return begins, err
+		}
+
+		t.Run("replaced once", func(t *testing.T) {
+			replacement := testrand.Bytes(100)
+			begins, err := copySource(bucketName, func(begins int) {
+				if begins == 1 {
+					require.NoError(t, up.Upload(ctx, sat, bucketName, "source", replacement))
+				}
+			})
+			require.NoError(t, err)
+
+			// The copy read the source again, and copied the replacement.
+			require.Equal(t, 2, begins)
+			data, err := up.Download(ctx, sat, bucketName, "copy")
+			require.NoError(t, err)
+			require.Equal(t, replacement, data)
+		})
+
+		t.Run("replaced every time", func(t *testing.T) {
+			begins, err := copySource(bucketName, func(int) {
+				require.NoError(t, up.Upload(ctx, sat, bucketName, "source", testrand.Bytes(100)))
+			})
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+			require.Equal(t, 3, begins)
+		})
+
+		t.Run("missing bucket", func(t *testing.T) {
+			// Only a missing source is read again.
+			begins, err := copySource(testrand.BucketName(), func(int) {})
+			require.ErrorIs(t, err, uplink.ErrBucketNotFound)
+			require.Equal(t, 1, begins)
+		})
+	})
+}
+
+// beforeBeginCopyClient calls before before each BeginCopyObject request.
+type beforeBeginCopyClient struct {
+	pb.DRPCMetainfoClient
+	before func()
+}
+
+func (client *beforeBeginCopyClient) BeginCopyObject(ctx context.Context, req *pb.ObjectBeginCopyRequest) (*pb.ObjectBeginCopyResponse, error) {
+	client.before()
+	return client.DRPCMetainfoClient.BeginCopyObject(ctx, req)
 }
 
 func TestETag(t *testing.T) {
