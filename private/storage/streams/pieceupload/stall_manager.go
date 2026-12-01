@@ -22,6 +22,7 @@ type StallManager struct {
 
 type stallWatch struct {
 	start  time.Time
+	scale  int // the watch lasts scale times the max duration
 	cancel context.CancelFunc
 	timer  *time.Timer // protected by StallManager.mu
 }
@@ -46,7 +47,7 @@ func (manager *StallManager) SetMaxDuration(duration time.Duration) {
 	}
 
 	for w := range manager.pending {
-		remaining := duration - time.Since(w.start)
+		remaining := duration*time.Duration(w.scale) - time.Since(w.start)
 		if remaining <= 0 {
 			w.cancel()
 			continue
@@ -60,19 +61,24 @@ func (manager *StallManager) SetMaxDuration(duration time.Duration) {
 // If no SetMaxDuration is set, the time limit starts when SetMaxDuration is called later.
 // cleanup should be called when the context is no longer needed.
 func (manager *StallManager) Watch(parent context.Context) (ctx context.Context, cleanup func()) {
+	return manager.watch(parent, 1)
+}
+
+// watch is like Watch, but allows scale times the max duration.
+func (manager *StallManager) watch(parent context.Context, scale int) (ctx context.Context, cleanup func()) {
 	if duration := time.Duration(manager.maxDuration.Load()); duration > 0 {
-		return context.WithTimeout(parent, duration)
+		return context.WithTimeout(parent, duration*time.Duration(scale))
 	}
 
 	ctx, cancel := context.WithCancel(parent)
-	w := &stallWatch{start: time.Now(), cancel: cancel}
+	w := &stallWatch{start: time.Now(), scale: scale, cancel: cancel}
 
 	manager.mu.Lock()
 	if duration := time.Duration(manager.maxDuration.Load()); duration > 0 {
 		// SetMaxDuration was called after the check above.
 		manager.mu.Unlock()
 		cancel()
-		return context.WithTimeout(parent, duration)
+		return context.WithTimeout(parent, duration*time.Duration(scale))
 	}
 	manager.pending[w] = struct{}{}
 	manager.mu.Unlock()

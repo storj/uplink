@@ -179,6 +179,18 @@ func (mgr *Manager) Results() (storj.SegmentID, []*pb.SegmentPieceUploadResult) 
 	return segmentID, results
 }
 
+// maxRetries is how many times the failed pieces of a segment can be
+// exchanged for new limits after the first exchange.
+const maxRetries = 10
+
+// canExchange reports whether pieces that fail now can still be exchanged
+// for new limits.
+func (mgr *Manager) canExchange() bool {
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	return mgr.retries <= maxRetries
+}
+
 func (mgr *Manager) exchangeLimits(ctx context.Context) (err error) {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
@@ -197,7 +209,7 @@ func (mgr *Manager) exchangeLimits(ctx context.Context) (err error) {
 		return errs.New("failed piece list is empty")
 	}
 
-	if mgr.retries > 10 {
+	if mgr.retries > maxRetries {
 		return errs.New("too many retries: are any nodes reachable?")
 	}
 	mgr.retries++

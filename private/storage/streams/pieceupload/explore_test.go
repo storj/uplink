@@ -31,7 +31,7 @@ func TestExploreManager(t *testing.T) {
 	if testing.Short() {
 		seeds = 200
 	}
-	for seed := range seeds {
+	run := func(seed uint64) {
 		var bad string
 		synctest.Test(t, func(t *testing.T) {
 			bad = exploreManager(seed)
@@ -39,6 +39,15 @@ func TestExploreManager(t *testing.T) {
 		if bad != "" {
 			t.Fatalf("seed %d: %s", seed, bad)
 		}
+	}
+	for seed := range seeds {
+		run(seed)
+	}
+
+	// these seeds use up the exchanges while a piece hangs, which only
+	// stall detection in the last round can then end.
+	for _, seed := range []uint64{20810, 25281, 28136, 35458} {
+		run(seed)
 	}
 }
 

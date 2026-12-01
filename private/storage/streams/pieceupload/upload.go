@@ -43,6 +43,10 @@ func (e OptimalThresholdError) Error() string {
 	return "cancelled due to optimal threshold (long-tail cancellation)"
 }
 
+// lastRoundStallScale is how many times the stall threshold a piece may take
+// once failed pieces can no longer be exchanged for new limits.
+const lastRoundStallScale = 10
+
 // UploadOne uploads one piece from the manager using the given private key. If
 // it fails, it will attempt to upload another until either the upload context,
 // or the long tail context is cancelled.
@@ -80,7 +84,15 @@ func UploadOne(
 			var cleanup func()
 
 			if stallManager != nil {
-				ctx, cleanup = stallManager.Watch(longTailCtx)
+				// cancelling a stalled piece helps when it can be retried
+				// with another node. Without retries left, a slow piece is
+				// better than none, so it gets longer, but a node that hangs
+				// must still not hold the segment up for good.
+				scale := 1
+				if !manager.canExchange() {
+					scale = lastRoundStallScale
+				}
+				ctx, cleanup = stallManager.watch(longTailCtx, scale)
 				testuplink.Log(logCtx, "Uploading piece (with stall detection)...")
 			} else {
 				// No stall manager, use longTailCtx directly
