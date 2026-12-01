@@ -54,10 +54,15 @@ func DecodeReaders2(ctx context.Context, cancel func(), rs map[int]io.ReadCloser
 		return readcloser.FatalReadCloser(err)
 	}
 	expectedStripes := expectedSize / int64(es.StripeSize())
+
+	// Decoding a single stripe at a time means waking up every piece reader for
+	// every few KiB, so decode up to 256 KiB at once, but don't allocate more
+	// than a small download needs.
+	outbufSize := max(int64(es.StripeSize()), min(256*1024, expectedSize))
 	dr := &decodedReader{
 		readers:         rs,
 		scheme:          es,
-		outbufmem:       make([]byte, 0, 32*1024),
+		outbufmem:       make([]byte, 0, outbufSize),
 		expectedStripes: expectedStripes,
 	}
 
