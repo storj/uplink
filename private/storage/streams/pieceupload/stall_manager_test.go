@@ -5,6 +5,7 @@ package pieceupload
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -210,6 +211,22 @@ func TestStallManager_Watch(t *testing.T) {
 		case <-ctx.Done():
 		case <-time.After(50 * time.Millisecond):
 			t.Fatal("context should have been cancelled")
+		}
+	})
+
+	t.Run("waiting for the duration does not start goroutines", func(t *testing.T) {
+		manager := NewStallManager()
+
+		before := runtime.NumGoroutine()
+		var cleanups []func()
+		for range 100 {
+			_, cleanup := manager.Watch(context.Background())
+			cleanups = append(cleanups, cleanup)
+		}
+		require.Less(t, runtime.NumGoroutine()-before, 10)
+
+		for _, cleanup := range cleanups {
+			cleanup()
 		}
 	})
 

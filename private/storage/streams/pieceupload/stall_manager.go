@@ -5,65 +5,87 @@ package pieceupload
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
-
-	"storj.io/common/sync2"
-	"storj.io/common/time2"
 )
 
 // StallManager is a type that helps manage stalls with backoff logic.
 type StallManager struct {
-	maxDurationFence sync2.Fence
-	maxDuration      atomic.Int64
+	maxDuration atomic.Int64
+
+	// pending holds the watches started before the max duration was set.
+	// Once it is set, each of them gets a timer and pending is no longer used.
+	mu      sync.Mutex
+	pending map[*stallWatch]struct{}
+}
+
+type stallWatch struct {
+	start  time.Time
+	cancel context.CancelFunc
+	timer  *time.Timer // protected by StallManager.mu
 }
 
 // NewStallManager makes a new stall manager.
 func NewStallManager() *StallManager {
-	return &StallManager{}
+	return &StallManager{pending: map[*stallWatch]struct{}{}}
 }
 
 // SetMaxDuration sets the max duration any child context is allowed to go. Can only be set once per upload.
 func (manager *StallManager) SetMaxDuration(duration time.Duration) {
-	if duration > 0 {
-		// Only set if not already set
-		if manager.maxDuration.CompareAndSwap(0, int64(duration)) {
-			manager.maxDurationFence.Release()
-		}
+	if duration <= 0 {
+		return
 	}
+
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+
+	// Only set if not already set
+	if !manager.maxDuration.CompareAndSwap(0, int64(duration)) {
+		return
+	}
+
+	for w := range manager.pending {
+		remaining := duration - time.Since(w.start)
+		if remaining <= 0 {
+			w.cancel()
+			continue
+		}
+		w.timer = time.AfterFunc(remaining, w.cancel)
+	}
+	manager.pending = nil
 }
 
 // Watch makes sure the current context doesn't go longer than SetMaxDuration.
-// If no SetMaxDuration is set, it waits for the fence to be released when SetMaxDuration is called later.
+// If no SetMaxDuration is set, the time limit starts when SetMaxDuration is called later.
 // cleanup should be called when the context is no longer needed.
 func (manager *StallManager) Watch(parent context.Context) (ctx context.Context, cleanup func()) {
 	if duration := time.Duration(manager.maxDuration.Load()); duration > 0 {
 		return context.WithTimeout(parent, duration)
 	}
 
-	start := time2.Now(parent)
 	ctx, cancel := context.WithCancel(parent)
+	w := &stallWatch{start: time.Now(), cancel: cancel}
 
-	go func() {
-		defer cancel()
+	manager.mu.Lock()
+	if duration := time.Duration(manager.maxDuration.Load()); duration > 0 {
+		// SetMaxDuration was called after the check above.
+		manager.mu.Unlock()
+		cancel()
+		return context.WithTimeout(parent, duration)
+	}
+	manager.pending[w] = struct{}{}
+	manager.mu.Unlock()
 
-		// Wait for the max duration fence to be set, or for the context to be cancelled.
-		if !manager.maxDurationFence.Wait(ctx) {
-			// The context is cancelled before the max duration is set, we just return.
-			return
+	return ctx, func() {
+		manager.mu.Lock()
+		delete(manager.pending, w)
+		timer := w.timer
+		manager.mu.Unlock()
+
+		if timer != nil {
+			timer.Stop()
 		}
-
-		// Determine the remaining time to wait.
-		duration := time.Duration(manager.maxDuration.Load())
-		elapsed := time2.Since(parent, start)
-		if elapsed >= duration {
-			return
-		}
-		remaining := duration - elapsed
-
-		// Wait for the remaining time or until the context is cancelled.
-		time2.Sleep(ctx, remaining)
-	}()
-
-	return ctx, cancel
+		cancel()
+	}
 }
