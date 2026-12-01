@@ -4,6 +4,9 @@
 package cohorts
 
 import (
+	"cmp"
+	"slices"
+	"strings"
 	"sync"
 
 	"storj.io/common/pb"
@@ -173,15 +176,21 @@ type matcherWithhold struct {
 	amount int    // how many top values to remove
 	child  matcherDispatch
 
-	// reused maps for withhold processing
+	// reused memory for withhold processing
 	counts map[string]int
+	sorted []valueCount
 	topn   map[string]int
+}
+
+type valueCount struct {
+	value string
+	count int
 }
 
 func newMatcherWithhold(key string, amount int, child matcherDispatch) matcherDispatch {
 	return matcherDispatch{with: &matcherWithhold{
 		key:    key,
-		amount: amount,
+		amount: max(0, amount), // the amount comes from the satellite, a negative one withholds nothing
 		child:  child,
 	}}
 }
@@ -205,23 +214,19 @@ func (m *matcherWithhold) valid(successes *bitset, tags []map[string]string) boo
 		m.counts[tags[i][m.key]]++
 	}
 
+	// withhold the values with the most pieces. ties go to the smallest
+	// value, so that the result does not depend on map iteration order.
+	m.sorted = slices.Grow(m.sorted[:0], len(m.counts))
 	for value, count := range m.counts {
-		if value == "" {
-			continue
+		if value != "" {
+			m.sorted = append(m.sorted, valueCount{value: value, count: count})
 		}
-
-		if len(m.topn) < m.amount {
-			m.topn[value] = count
-			continue
-		}
-
-		for checkValue, checkCount := range m.topn {
-			if count > checkCount {
-				delete(m.topn, checkValue)
-				m.topn[value] = count
-				break
-			}
-		}
+	}
+	slices.SortFunc(m.sorted, func(a, b valueCount) int {
+		return cmp.Or(cmp.Compare(b.count, a.count), strings.Compare(a.value, b.value))
+	})
+	for _, vc := range m.sorted[:min(m.amount, len(m.sorted))] {
+		m.topn[vc.value] = vc.count
 	}
 
 	childSuccesses := *successes

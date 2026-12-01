@@ -67,6 +67,36 @@ func TestMatcher_Increment_Withhold(t *testing.T) {
 	require.True(t, m.Increment(tags[4], 4))
 }
 
+func TestMatcher_Increment_WithholdLargest(t *testing.T) {
+	// regions a, b and c hold 5, 4 and 3 pieces.
+	var tags []map[string]string
+	for _, region := range []string{"a", "a", "a", "a", "a", "b", "b", "b", "b", "c", "c", "c"} {
+		tags = append(tags, map[string]string{"region": region})
+	}
+
+	// which values are withheld must not depend on map iteration order, so
+	// check many times.
+	for range 1000 {
+		// without a and b only 3 pieces are left, so 4 is never met.
+		m := NewMatcher(makeWithhold("region", 2, makeLit(4)), len(tags))
+		for i, tag := range tags {
+			require.False(t, m.Increment(tag, byte(i)))
+		}
+
+		// but 3 is met with the last piece.
+		m = NewMatcher(makeWithhold("region", 2, makeLit(3)), len(tags))
+		for i, tag := range tags {
+			require.Equal(t, i == len(tags)-1, m.Increment(tag, byte(i)))
+		}
+	}
+}
+
+func TestMatcher_Increment_WithholdNegative(t *testing.T) {
+	// a negative amount from the satellite withholds nothing.
+	m := NewMatcher(makeWithhold("dc", -1, makeLit(1)), 1)
+	require.True(t, m.Increment(map[string]string{"dc": "dc-1"}, 0))
+}
+
 func TestMatcher_Increment_SameNode(t *testing.T) {
 	tags := []map[string]string{
 		{"dc": "dc-1"},
