@@ -65,7 +65,7 @@ func TestManager(t *testing.T) {
 		manager := newManagerWithExchanger(1, failExchange{})
 		requireNextPieceAndFinish(t, manager, piecenum{0}, revision{0}, false)
 
-		_, _, _, _, _, err := manager.NextPiece(context.Background())
+		_, _, _, _, err := manager.NextPiece(context.Background())
 		require.EqualError(t, err, "piece limit exchange failed: oh no")
 	})
 }
@@ -82,9 +82,9 @@ func assertResults(t *testing.T, manager *Manager, expectedRev revision, expecte
 }
 
 func requireNextPiece(t *testing.T, manager *Manager, expectedNum piecenum, expectedRev revision) func(bool) {
-	reader, limit, tags, node, done, err := manager.NextPiece(context.Background())
+	reader, limit, node, done, err := manager.NextPiece(context.Background())
 
-	_, _ = tags, node // TODO: tags, node
+	require.Equal(t, byte(expectedNum.value), node, "unexpected next piece node")
 
 	require.NoError(t, err, "expected next piece")
 	require.Equal(t, expectedNum, pieceReaderNum(reader), "unexpected next piece number")
@@ -99,11 +99,11 @@ func requireNextPiece(t *testing.T, manager *Manager, expectedNum piecenum, expe
 }
 
 func requireDone(t *testing.T, manager *Manager) {
-	reader, limit, tags, node, done, err := manager.NextPiece(context.Background())
+	reader, limit, node, done, err := manager.NextPiece(context.Background())
 
 	// avoiding "dogsled" linting failure
-	_, _ = limit, tags
-	_, _ = node, done
+	_, _ = limit, node
+	_ = done
 
 	if err == nil {
 		require.FailNowf(t, "expected done", "next piece %d", pieceReaderNum(reader))

@@ -46,7 +46,6 @@ type Manager struct {
 	retries    int
 	segmentID  storj.SegmentID
 	limits     []*pb.AddressedOrderLimit
-	tags       []map[string]string
 	next       chan int
 	exchange   chan struct{}
 	done       chan struct{}
@@ -67,7 +66,6 @@ func NewManager(exchanger LimitsExchanger, pieceReader PieceReader, segmentID st
 		pieceReader: pieceReader,
 		segmentID:   segmentID,
 		limits:      limits,
-		tags:        collectTags(limits),
 		next:        next,
 		exchange:    make(chan struct{}, 1),
 		done:        make(chan struct{}),
@@ -85,7 +83,6 @@ func NewManager(exchanger LimitsExchanger, pieceReader PieceReader, segmentID st
 func (mgr *Manager) NextPiece(ctx context.Context) (
 	piece io.Reader,
 	limit *pb.AddressedOrderLimit,
-	tags map[string]string,
 	node byte,
 	done func(hash *pb.PieceHash, uploaded bool),
 	err error,
@@ -96,7 +93,7 @@ func (mgr *Manager) NextPiece(ctx context.Context) (
 		// that we return before hitting the select and possibly picking up
 		// another piece to upload.
 		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, 0, nil, err
+			return nil, nil, 0, nil, err
 		}
 
 		select {
@@ -104,14 +101,14 @@ func (mgr *Manager) NextPiece(ctx context.Context) (
 			acquired = true
 		case <-mgr.exchange:
 			if err := mgr.exchangeLimits(ctx); err != nil {
-				return nil, nil, nil, 0, nil, err
+				return nil, nil, 0, nil, err
 			}
 		case <-ctx.Done():
-			return nil, nil, nil, 0, nil, ctx.Err()
+			return nil, nil, 0, nil, ctx.Err()
 		case <-mgr.done:
-			return nil, nil, nil, 0, nil, ErrDone
+			return nil, nil, 0, nil, ErrDone
 		case <-mgr.xchgFailed:
-			return nil, nil, nil, 0, nil, mgr.xchgError
+			return nil, nil, 0, nil, mgr.xchgError
 		}
 	}
 
@@ -162,7 +159,7 @@ func (mgr *Manager) NextPiece(ctx context.Context) (
 		close(mgr.done)
 	}
 
-	return piece, limit, mgr.tags[num], byte(num), done, nil
+	return piece, limit, byte(num), done, nil
 }
 
 // Results returns the results of each piece successfully updated as well as
@@ -211,22 +208,9 @@ func (mgr *Manager) exchangeLimits(ctx context.Context) (err error) {
 	}
 	mgr.segmentID = segmentID
 	mgr.limits = limits
-	mgr.tags = collectTags(limits)
 	for _, num := range mgr.failed {
 		mgr.next <- num
 	}
 	mgr.failed = mgr.failed[:0]
 	return nil
-}
-
-func collectTags(limits []*pb.AddressedOrderLimit) []map[string]string {
-	tags := make([]map[string]string, len(limits))
-	for i, limit := range limits {
-		nodeTags := make(map[string]string)
-		for k, v := range limit.Tags {
-			nodeTags[k] = string(v)
-		}
-		tags[i] = nodeTags
-	}
-	return tags
 }

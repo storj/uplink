@@ -159,7 +159,7 @@ func Begin(ctx context.Context,
 			// function returns, the scheduler resource MUST be released to
 			// allow other piece uploads to take place.
 			defer res.Done()
-			uploaded, tags, node, stallCount, err := pieceupload.UploadOne(longTailCtx, ctx, mgr, piecePutter, beginSegment.PiecePrivateKey, stallManager)
+			uploaded, limit, node, stallCount, err := pieceupload.UploadOne(longTailCtx, ctx, mgr, piecePutter, beginSegment.PiecePrivateKey, stallManager)
 
 			// Emit individual stall events
 			if stallCount > 0 {
@@ -200,7 +200,7 @@ func Begin(ctx context.Context,
 
 				// if the matcher says we've satisfied the cohort requirements, then cancel the
 				// remaining uploads.
-				if matcher.Increment(tags, node) {
+				if matcher.Increment(limit, node) {
 					testuplink.Log(ctx, "Satisfied cohort requirements after", successfulSoFar, "pieces")
 					cancel()
 				}

@@ -47,7 +47,7 @@ func (e OptimalThresholdError) Error() string {
 // it fails, it will attempt to upload another until either the upload context,
 // or the long tail context is cancelled.
 // The stallManager parameter is optional. If nil, no stall detection will be used.
-// Returns: success (bool), tags (map), node (byte), stallCount (int), err (error)
+// Returns: success (bool), limit (the order limit of the uploaded piece), node (byte), stallCount (int), err (error)
 // stallCount indicates how many pieces were cancelled due to stall detection during this upload attempt.
 func UploadOne(
 	longTailCtx context.Context,
@@ -56,7 +56,7 @@ func UploadOne(
 	putter PiecePutter,
 	privateKey storj.PiecePrivateKey,
 	stallManager *StallManager,
-) (success bool, tags map[string]string, node byte, stallCount int, err error) {
+) (success bool, limit *pb.AddressedOrderLimit, node byte, stallCount int, err error) {
 	defer mon.Task()(&longTailCtx)(&err)
 	// If the long tail context is cancelled, then return a nil error.
 	defer func() {
@@ -67,7 +67,7 @@ func UploadOne(
 
 	var stalls int
 	for {
-		piece, limit, tags, node, done, err := manager.NextPiece(longTailCtx)
+		piece, limit, node, done, err := manager.NextPiece(longTailCtx)
 		if err != nil {
 			return false, nil, 0, stalls, err
 		}
@@ -134,7 +134,7 @@ func UploadOne(
 			stalls++
 			continue
 		}
-		return success, tags, node, stalls, err
+		return success, limit, node, stalls, err
 	}
 }
 

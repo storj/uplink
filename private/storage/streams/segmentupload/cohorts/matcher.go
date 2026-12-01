@@ -4,9 +4,6 @@
 package cohorts
 
 import (
-	"cmp"
-	"slices"
-	"strings"
 	"sync"
 
 	"storj.io/common/pb"
@@ -14,231 +11,206 @@ import (
 
 // Matcher is a type that takes in some requirements and node tags and can be told when a node has
 // succeeded and it will report if the set of successful nodes meets the requirements.
+//
+// The requirements are compiled once, and the tag values are numbered as they are first seen, so
+// checking the requirements counts in slices rather than maps, and does not allocate once the
+// values of the successful nodes have been seen.
 type Matcher struct {
-	child matcherDispatch
-	tags  []map[string]string
-
 	mu        sync.Mutex
+	rules     []rule
+	tags      tagTable
 	successes bitset
+}
+
+type ruleKind byte
+
+const (
+	ruleTrue ruleKind = iota // no requirement
+	ruleLiteral
+	ruleAnd
+	ruleWithhold
+)
+
+type rule struct {
+	kind     ruleKind
+	min      int   // fewer successes never meet it
+	children []int // and
+	key      int   // withhold: tag key id
+	amount   int   // withhold: values taken away
+	child    int   // withhold
+
+	counts []int // withhold scratch: successes per value id
 }
 
 // NewMatcher creates a new matcher with the given node tags and requirements.
 func NewMatcher(reqs *pb.CohortRequirements, totalPieces int) *Matcher {
-	return &Matcher{
-		child: newMatcherDispatch(reqs),
-		tags:  make([]map[string]string, totalPieces),
+	m := &Matcher{}
+	m.compile(reqs)
+	m.tags.reserve(totalPieces)
+	return m
+}
+
+// compile adds the rules of reqs, its root first, and returns its index.
+func (m *Matcher) compile(reqs *pb.CohortRequirements) int {
+	at := len(m.rules)
+	m.rules = append(m.rules, rule{})
+
+	var r rule
+	switch req := reqs.GetRequirement().(type) {
+	case *pb.CohortRequirements_Literal_:
+		r = rule{kind: ruleLiteral, min: int(req.Literal.Value)}
+
+	case *pb.CohortRequirements_And_:
+		r = rule{kind: ruleAnd}
+		for _, child := range req.And.Requirements {
+			c := m.compile(child)
+			r.children = append(r.children, c)
+			r.min = max(r.min, m.rules[c].min)
+		}
+
+	case *pb.CohortRequirements_Withhold_:
+		// the satellite sends the amount, a negative one withholds nothing
+		r = rule{kind: ruleWithhold, key: m.tags.key(req.Withhold.TagKey), amount: max(0, int(req.Withhold.Amount))}
+		r.child = m.compile(req.Withhold.Child)
+		r.min = m.rules[r.child].min + r.amount // each failure must remove at least one
 	}
+
+	m.rules[at] = r
+	return at
 }
 
 // Increment marks a node as successful.
-func (m *Matcher) Increment(tags map[string]string, node byte) bool {
+func (m *Matcher) Increment(limit *pb.AddressedOrderLimit, node byte) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if !m.successes.has(node) {
 		m.successes.set(node)
-		m.tags[node] = tags
+		m.tags.learn(node, limit.GetTags())
 	}
-	return m.child.valid(&m.successes, m.tags)
+	return m.valid(0, &m.successes)
 }
 
-//
-// matcherDispatch is like an interface but avoids virtual dispatch so the compiler can avoid heap
-// allocating things.
-//
-
-type matcherDispatch struct {
-	and  *matcherAnd
-	lit  *matcherLiteral
-	with *matcherWithhold
-}
-
-func newMatcherDispatch(reqs *pb.CohortRequirements) matcherDispatch {
-	if reqs == nil {
-		return matcherDispatch{}
-	}
-
-	switch req := reqs.Requirement.(type) {
-	case *pb.CohortRequirements_And_:
-		children := make([]matcherDispatch, len(req.And.Requirements))
-		for i, child := range req.And.Requirements {
-			children[i] = newMatcherDispatch(child)
-		}
-		return newMatcherAnd(children...)
-
-	case *pb.CohortRequirements_Literal_:
-		return newMatcherLiteral(int(req.Literal.Value))
-
-	case *pb.CohortRequirements_Withhold_:
-		return newMatcherWithhold(
-			req.Withhold.TagKey,
-			int(req.Withhold.Amount),
-			newMatcherDispatch(req.Withhold.Child),
-		)
-
-	default:
-		return matcherDispatch{}
-	}
-}
-
-func (m matcherDispatch) valid(successes *bitset, tags []map[string]string) bool {
-	switch {
-	case m.and != nil:
-		return m.and.valid(successes, tags)
-	case m.lit != nil:
-		return m.lit.valid(successes, tags)
-	case m.with != nil:
-		return m.with.valid(successes, tags)
-	default:
-		return true
-	}
-}
-
-func (m matcherDispatch) min() int {
-	switch {
-	case m.and != nil:
-		return m.and.min()
-	case m.lit != nil:
-		return m.lit.min()
-	case m.with != nil:
-		return m.with.min()
-	default:
-		return 0
-	}
-}
-
-//
-// matcherLiteral is a matcher that checks if the number of successes is greater than or equal to a
-// literal value.
-//
-
-type matcherLiteral struct {
-	value int
-}
-
-func newMatcherLiteral(value int) matcherDispatch {
-	return matcherDispatch{lit: &matcherLiteral{
-		value: value,
-	}}
-}
-
-func (m *matcherLiteral) valid(successes *bitset, tags []map[string]string) bool {
-	return successes.count() >= m.value
-}
-
-func (m *matcherLiteral) min() int {
-	return m.value
-}
-
-//
-// matcherAnd is a matcher that requires both matchers to be valid.
-//
-
-type matcherAnd struct {
-	children []matcherDispatch
-	minimum  int
-}
-
-func newMatcherAnd(children ...matcherDispatch) matcherDispatch {
-	minimum := 0
-	for _, child := range children {
-		minimum = max(minimum, child.min())
-	}
-	return matcherDispatch{and: &matcherAnd{
-		children: children,
-		minimum:  minimum,
-	}}
-}
-
-func (m *matcherAnd) valid(successes *bitset, tags []map[string]string) bool {
-	if successes.count() < m.min() {
-		return false
-	}
-	for _, child := range m.children {
-		if !child.valid(successes, tags) {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *matcherAnd) min() int {
-	return m.minimum
-}
-
-//
-// matcherWithhold is a matcher that removes the top N values from the successes bitset before
-// passing it down to the child matcher.
-//
-
-type matcherWithhold struct {
-	key    string // which tag key to use
-	amount int    // how many top values to remove
-	child  matcherDispatch
-
-	// reused memory for withhold processing
-	counts map[string]int
-	sorted []valueCount
-	topn   map[string]int
-}
-
-type valueCount struct {
-	value string
-	count int
-}
-
-func newMatcherWithhold(key string, amount int, child matcherDispatch) matcherDispatch {
-	return matcherDispatch{with: &matcherWithhold{
-		key:    key,
-		amount: max(0, amount), // the amount comes from the satellite, a negative one withholds nothing
-		child:  child,
-	}}
-}
-
-func (m *matcherWithhold) valid(successes *bitset, tags []map[string]string) bool {
-	if successes.count() < m.min() {
+// valid reports whether the successes meet rule i.
+func (m *Matcher) valid(i int, successes *bitset) bool {
+	r := &m.rules[i]
+	if successes.count() < r.min {
 		return false
 	}
 
-	clear(m.counts)
-	if m.counts == nil {
-		m.counts = make(map[string]int)
-	}
-
-	clear(m.topn)
-	if m.topn == nil {
-		m.topn = make(map[string]int, m.amount)
-	}
-
-	for i := range successes.iter {
-		m.counts[tags[i][m.key]]++
-	}
-
-	// withhold the values with the most pieces. ties go to the smallest
-	// value, so that the result does not depend on map iteration order.
-	m.sorted = slices.Grow(m.sorted[:0], len(m.counts))
-	for value, count := range m.counts {
-		if value != "" {
-			m.sorted = append(m.sorted, valueCount{value: value, count: count})
+	switch r.kind {
+	case ruleAnd:
+		for _, c := range r.children {
+			if !m.valid(c, successes) {
+				return false
+			}
 		}
+	case ruleWithhold:
+		return m.withhold(r, successes)
 	}
-	slices.SortFunc(m.sorted, func(a, b valueCount) int {
-		return cmp.Or(cmp.Compare(b.count, a.count), strings.Compare(a.value, b.value))
-	})
-	for _, vc := range m.sorted[:min(m.amount, len(m.sorted))] {
-		m.topn[vc.value] = vc.count
-	}
-
-	childSuccesses := *successes
-	for i := range childSuccesses.iter {
-		if _, ok := m.topn[tags[i][m.key]]; ok {
-			childSuccesses.unset(i)
-		}
-	}
-
-	return m.child.valid(&childSuccesses, tags)
+	return true // a literal is its min
 }
 
-func (m *matcherWithhold) min() int {
-	return m.child.min() + m.amount // each failure must remove at least one
+// withhold takes away the successes of the r.amount values of the key with the most successes,
+// and checks the rest against the child.
+func (m *Matcher) withhold(r *rule, successes *bitset) bool {
+	values := m.tags.keys[r.key].values
+	r.counts = append(r.counts[:0], make([]int, len(values)+1)...)
+	for node := range successes.iter {
+		r.counts[m.tags.value(node, r.key)]++
+	}
+
+	takeLargest(r.counts, values, r.amount)
+
+	left := *successes
+	for node := range successes.iter {
+		if r.counts[m.tags.value(node, r.key)] < 0 {
+			left.unset(node)
+		}
+	}
+	return m.valid(r.child, &left)
+}
+
+// takeLargest marks the amount values with the most successes as taken away, by setting their
+// counts to -1. counts is indexed by value id and values holds the value names by id-1. Ties go
+// to the smallest name, so the result does not depend on the order values were seen. Successes
+// without the tag, id 0, are never taken away.
+func takeLargest(counts []int, values []string, amount int) {
+	for range amount {
+		top := 0
+		for v := 1; v < len(counts); v++ {
+			if counts[v] <= 0 {
+				continue
+			}
+			if top == 0 || counts[v] > counts[top] ||
+				(counts[v] == counts[top] && values[v-1] < values[top-1]) {
+				top = v
+			}
+		}
+		if top == 0 {
+			return
+		}
+		counts[top] = -1
+	}
+}
+
+// tagTable numbers the tag keys that the requirements use and their values, and keeps the value
+// ids of each node's tags.
+type tagTable struct {
+	ids   map[string]int // key ids by name
+	keys  []tagKey
+	nodes []int32 // value id of each key, by node, len(keys) per node
+}
+
+type tagKey struct {
+	name   string
+	ids    map[string]int32 // value ids from 1, 0 is no value
+	values []string         // value names by id-1
+}
+
+// key returns the id of the tag key name, numbering it when it is new.
+func (t *tagTable) key(name string) int {
+	if id, ok := t.ids[name]; ok {
+		return id
+	}
+	if t.ids == nil {
+		t.ids = map[string]int{}
+	}
+	t.ids[name] = len(t.keys)
+	t.keys = append(t.keys, tagKey{name: name, ids: map[string]int32{}})
+	return len(t.keys) - 1
+}
+
+// reserve makes room for the value ids of nodes nodes. It is called once all keys are known.
+func (t *tagTable) reserve(nodes int) {
+	t.nodes = make([]int32, nodes*len(t.keys))
+}
+
+// learn records the value ids of node's tags.
+func (t *tagTable) learn(node byte, tags map[string][]byte) {
+	if len(t.keys) == 0 {
+		return
+	}
+	ids := t.nodes[int(node)*len(t.keys):][:len(t.keys)]
+	for i := range t.keys {
+		key := &t.keys[i]
+		value := tags[key.name]
+		if len(value) == 0 {
+			ids[i] = 0
+			continue
+		}
+		id, ok := key.ids[string(value)]
+		if !ok {
+			name := string(value)
+			key.values = append(key.values, name)
+			id = int32(len(key.values))
+			key.ids[name] = id
+		}
+		ids[i] = id
+	}
+}
+
+// value returns the value id of node's tag key.
+func (t *tagTable) value(node byte, key int) int32 {
+	return t.nodes[int(node)*len(t.keys)+key]
 }
