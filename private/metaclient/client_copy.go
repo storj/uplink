@@ -99,6 +99,8 @@ type FinishCopyObjectParams struct {
 	Retention             Retention
 	LegalHold             bool
 	IfNoneMatch           []string
+	IfMatch               []string
+	IfMatchStreamID       storj.StreamID
 }
 
 func (params *FinishCopyObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectFinishCopyRequest {
@@ -124,6 +126,8 @@ func (params *FinishCopyObjectParams) toRequest(header *pb.RequestHeader) *pb.Ob
 		NewSegmentKeys:               keys,
 		LegalHold:                    params.LegalHold,
 		IfNoneMatch:                  params.IfNoneMatch,
+		IfMatch:                      params.IfMatch,
+		IfMatchStreamId:              optionalStreamID(params.IfMatchStreamID),
 	}
 	if params.Retention != (Retention{}) {
 		request.Retention = &pb.Retention{

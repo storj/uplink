@@ -171,11 +171,13 @@ func convertObject(obj *metaclient.Object) *Object {
 		Custom: obj.UserData.Custom,
 
 		private: privateprops.Object{
-			ETag:        obj.UserData.ETag,
-			Checksum:    obj.UserData.Checksum,
-			Version:     obj.Version,
-			IsVersioned: obj.IsVersioned,
-			IsLatest:    obj.IsLatest,
+			ETag:            obj.UserData.ETag,
+			Checksum:        obj.UserData.Checksum,
+			Version:         obj.Version,
+			IsVersioned:     obj.IsVersioned,
+			IsLatest:        obj.IsLatest,
+			StreamID:        obj.Stream.ID,
+			StreamVersionID: obj.StreamVersionID,
 		},
 	}
 

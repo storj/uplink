@@ -90,9 +90,11 @@ func (u *Upload) Meta() *Meta {
 	}
 
 	return &Meta{
-		Modified:    u.info.CreationDate,
-		Size:        u.info.PlainSize,
-		Version:     u.info.Version,
-		IsVersioned: u.info.IsVersioned,
+		Modified:        u.info.CreationDate,
+		Size:            u.info.PlainSize,
+		Version:         u.info.Version,
+		IsVersioned:     u.info.IsVersioned,
+		StreamID:        u.info.StreamID,
+		StreamVersionID: u.info.StreamVersionID,
 	}
 }

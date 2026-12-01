@@ -2246,6 +2246,146 @@ func TestConditionalWrites(t *testing.T) {
 			_, err = object.CommitUpload(ctx, project, bucket, key, upload.UploadID, &opts)
 			require.NoError(t, err)
 		})
+
+		runTest("Upload IfMatch", func(t *testing.T, bucket, key string, data []byte) {
+			upload := func(opts *metaclient.UploadOptions) (*object.VersionedObject, error) {
+				return upl.UploadWithOptions(ctx, sat, bucket, key, data, opts)
+			}
+
+			_, err := upload(&metaclient.UploadOptions{IfMatch: []string{"*"}})
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+
+			first, err := upload(nil)
+			require.NoError(t, err)
+			require.NotEmpty(t, first.StreamID)
+			stat, err := object.StatObject(ctx, project, bucket, key, nil)
+			require.NoError(t, err)
+
+			// The stream ID of a stat works like that of the upload.
+			second, err := upload(&metaclient.UploadOptions{IfMatchStreamID: stat.StreamID})
+			require.NoError(t, err)
+			require.NotEmpty(t, second.StreamID)
+
+			_, err = upload(&metaclient.UploadOptions{IfMatchStreamID: first.StreamID})
+			require.ErrorIs(t, err, object.ErrFailedPrecondition)
+
+			_, err = upload(&metaclient.UploadOptions{IfMatch: []string{"*"}})
+			require.NoError(t, err)
+
+			// Like IfNoneMatch, IfMatch only supports *.
+			_, err = upload(&metaclient.UploadOptions{IfMatch: []string{`"etag"`}})
+			require.ErrorIs(t, err, object.ErrUnimplemented)
+		})
+
+		runTest("CommitUpload IfMatch", func(t *testing.T, bucket, key string, data []byte) {
+			commit := func(opts *metaclient.CommitUploadOptions) error {
+				upload, err := object.BeginUpload(ctx, project, bucket, key, nil)
+				require.NoError(t, err)
+
+				part, err := project.UploadPart(ctx, bucket, key, upload.UploadID, 1)
+				require.NoError(t, err)
+				_, err = part.Write(data)
+				require.NoError(t, err)
+				require.NoError(t, part.Commit())
+
+				_, err = object.CommitUpload(ctx, project, bucket, key, upload.UploadID, opts)
+				return err
+			}
+
+			require.ErrorIs(t, commit(&metaclient.CommitUploadOptions{IfMatch: []string{"*"}}), uplink.ErrObjectNotFound)
+
+			first, err := upl.UploadWithOptions(ctx, sat, bucket, key, data, nil)
+			require.NoError(t, err)
+			require.NoError(t, commit(&metaclient.CommitUploadOptions{IfMatchStreamID: first.StreamID}))
+			require.ErrorIs(t, commit(&metaclient.CommitUploadOptions{IfMatchStreamID: first.StreamID}), object.ErrFailedPrecondition)
+		})
+
+		runTest("CopyObject IfMatch", func(t *testing.T, bucket, key string, data []byte) {
+			srcKey, dstKey := key, string(testrand.RandAlphaNumeric(32))
+			copyObject := func(opts object.CopyObjectOptions) error {
+				_, err := object.CopyObject(ctx, project, bucket, srcKey, nil, bucket, dstKey, opts)
+				return err
+			}
+
+			src, err := upl.UploadWithOptions(ctx, sat, bucket, srcKey, data, nil)
+			require.NoError(t, err)
+
+			// The condition is on the destination.
+			require.ErrorIs(t, copyObject(object.CopyObjectOptions{IfMatch: []string{"*"}}), uplink.ErrObjectNotFound)
+
+			dst, err := upl.UploadWithOptions(ctx, sat, bucket, dstKey, data, nil)
+			require.NoError(t, err)
+
+			require.ErrorIs(t, copyObject(object.CopyObjectOptions{IfMatchStreamID: src.StreamID}), object.ErrFailedPrecondition)
+			require.NoError(t, copyObject(object.CopyObjectOptions{IfMatchStreamID: dst.StreamID}))
+			require.NoError(t, copyObject(object.CopyObjectOptions{IfMatch: []string{"*"}}))
+		})
+
+		runTest("DeleteObject IfMatch", func(t *testing.T, bucket, key string, data []byte) {
+			deleteObject := func(opts *object.DeleteObjectOptions) (*object.VersionedObject, error) {
+				return object.DeleteObject(ctx, project, bucket, key, nil, opts)
+			}
+
+			_, err := deleteObject(&object.DeleteObjectOptions{IfMatch: []string{"*"}})
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+
+			// Like S3, a conditional deletion reports a missing bucket.
+			_, err = object.DeleteObject(ctx, project, "missing-bucket", key, nil, &object.DeleteObjectOptions{IfMatch: []string{"*"}})
+			require.ErrorIs(t, err, uplink.ErrBucketNotFound)
+
+			first, err := upl.UploadWithOptions(ctx, sat, bucket, key, data, nil)
+			require.NoError(t, err)
+			second, err := upl.UploadWithOptions(ctx, sat, bucket, key, data, nil)
+			require.NoError(t, err)
+
+			_, err = deleteObject(&object.DeleteObjectOptions{IfMatchStreamID: first.StreamID})
+			require.ErrorIs(t, err, object.ErrFailedPrecondition)
+			_, err = object.StatObject(ctx, project, bucket, key, nil)
+			require.NoError(t, err)
+
+			_, err = deleteObject(&object.DeleteObjectOptions{IfMatchStreamID: second.StreamID})
+			require.NoError(t, err)
+
+			if bucket != versionedBucket {
+				_, err = deleteObject(&object.DeleteObjectOptions{IfMatch: []string{"*"}})
+				require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+				return
+			}
+
+			// The latest version is a delete marker, which IncludeDeleteMarker returns.
+			marker, err := object.StatObjectWithOptions(ctx, project, bucket, key, nil, object.StatObjectOptions{IncludeDeleteMarker: true})
+			require.NoError(t, err)
+			require.True(t, marker.IsDeleteMarker)
+			_, err = object.StatObject(ctx, project, bucket, key, nil)
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+
+			// Like S3, a delete marker is reported like a missing object.
+			_, err = deleteObject(&object.DeleteObjectOptions{IfMatch: []string{"*"}})
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+			_, err = deleteObject(&object.DeleteObjectOptions{IfMatchStreamID: marker.StreamID})
+			require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+		})
+
+		runTest("DeleteObjects IfMatch", func(t *testing.T, bucket, key string, data []byte) {
+			deleteObjects := func(item object.DeleteObjectsItem) storj.DeleteObjectsStatus {
+				item.ObjectKey = key
+				results, err := object.DeleteObjects(ctx, project, bucket, []object.DeleteObjectsItem{item}, nil)
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				return results[0].Status
+			}
+
+			first, err := upl.UploadWithOptions(ctx, sat, bucket, key, data, nil)
+			require.NoError(t, err)
+			second, err := upl.UploadWithOptions(ctx, sat, bucket, key, data, nil)
+			require.NoError(t, err)
+
+			require.Equal(t, storj.DeleteObjectsStatusPreconditionFailed, deleteObjects(object.DeleteObjectsItem{IfMatchStreamID: first.StreamID}))
+			require.Equal(t, storj.DeleteObjectsStatusOK, deleteObjects(object.DeleteObjectsItem{IfMatchStreamID: second.StreamID}))
+
+			// Like S3, a delete marker is reported like a missing object.
+			require.Equal(t, storj.DeleteObjectsStatusNotFound, deleteObjects(object.DeleteObjectsItem{IfMatch: []string{"*"}}))
+		})
 	})
 }
 

@@ -109,7 +109,8 @@ func TestMoveObject(t *testing.T) {
 				movedObj, err := project.StatObject(ctx, tc.NewBucket, tc.NewKey)
 				require.NoError(t, err)
 				obj.Key = tc.NewKey // for easy compare
-				require.Equal(t, obj, movedObj)
+				// The stream ID, which is private, includes the key.
+				require.EqualExportedValues(t, *obj, *movedObj)
 
 				_, err = project.StatObject(ctx, tc.Bucket, tc.Key)
 				require.True(t, errors.Is(err, uplink.ErrObjectNotFound))

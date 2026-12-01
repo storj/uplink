@@ -370,6 +370,9 @@ type DeleteObjectOptions struct {
 	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
 	// rather than as deleting nothing.
 	ReportMissingBucket bool
+
+	IfMatchStreamID storj.StreamID
+	IfMatch         []string
 }
 
 // DeleteObject deletes an object from database.
@@ -395,6 +398,8 @@ func (db *DB) DeleteObject(ctx context.Context, bucket, key string, version []by
 		Version:                   version,
 		BypassGovernanceRetention: options.BypassGovernanceRetention,
 		ReportMissingBucket:       options.ReportMissingBucket,
+		IfMatchStreamID:           options.IfMatchStreamID,
+		IfMatch:                   options.IfMatch,
 	})
 	if err != nil {
 		return Object{}, err
@@ -411,8 +416,10 @@ type DeleteObjectsOptions struct {
 
 // DeleteObjectsItem describes the location of an object in a bucket to be deleted.
 type DeleteObjectsItem struct {
-	ObjectKey string
-	Version   []byte
+	ObjectKey       string
+	Version         []byte
+	IfMatchStreamID storj.StreamID
+	IfMatch         []string
 }
 
 // DeleteObjectsResultItem represents the result of an individual DeleteObjects deletion.
@@ -468,6 +475,8 @@ func (db *DB) DeleteObjects(ctx context.Context, bucket string, items []DeleteOb
 		params.Items = append(params.Items, RawDeleteObjectsItem{
 			EncryptedObjectKey: []byte(encPath.Raw()),
 			Version:            item.Version,
+			IfMatchStreamID:    item.IfMatchStreamID,
+			IfMatch:            item.IfMatch,
 		})
 	}
 
@@ -856,6 +865,9 @@ type GetObjectOptions struct {
 	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
 	// rather than as a missing object.
 	ReportMissingBucket bool
+	// IncludeDeleteMarker returns the latest version when it's a delete marker, rather than
+	// ErrObjectNotFound. It has no effect with a version.
+	IncludeDeleteMarker bool
 }
 
 // GetObject returns information about an object.
@@ -886,6 +898,7 @@ func (db *DB) GetObjectWithOptions(ctx context.Context, bucket, key string, vers
 		Version:                    version,
 		RedundancySchemePerSegment: true,
 		ReportMissingBucket:        options.ReportMissingBucket,
+		IncludeDeleteMarker:        options.IncludeDeleteMarker,
 	})
 	if err != nil {
 		return Object{}, err
@@ -895,7 +908,7 @@ func (db *DB) GetObjectWithOptions(ctx context.Context, bucket, key string, vers
 }
 
 // CommitObject commits an object.
-func (db *DB) CommitObject(ctx context.Context, bucket, key, uploadID string, userData ObjectUserData, encryptionParameters storj.EncryptionParameters, ifNoneMatch []string) (info Object, err error) {
+func (db *DB) CommitObject(ctx context.Context, bucket, key, uploadID string, encryptionParameters storj.EncryptionParameters, opts CommitUploadOptions) (info Object, err error) {
 	defer mon.Task()(&ctx)(&err)
 
 	switch {
@@ -907,7 +920,7 @@ func (db *DB) CommitObject(ctx context.Context, bucket, key, uploadID string, us
 		return Object{}, ErrUploadIDInvalid.New("")
 	}
 
-	if err := userData.Checksum.Validate(); err != nil {
+	if err := opts.UserData.Checksum.Validate(); err != nil {
 		return Object{}, ErrInvalidChecksum.Wrap(err)
 	}
 
@@ -921,11 +934,13 @@ func (db *DB) CommitObject(ctx context.Context, bucket, key, uploadID string, us
 		return Object{}, err
 	}
 
-	commitObjParams, err := db.fillUserData(bucket, key, id, userData, encryptionParameters)
+	commitObjParams, err := db.fillUserData(bucket, key, id, opts.UserData, encryptionParameters)
 	if err != nil {
 		return Object{}, err
 	}
-	commitObjParams.IfNoneMatch = ifNoneMatch
+	commitObjParams.IfNoneMatch = opts.IfNoneMatch
+	commitObjParams.IfMatch = opts.IfMatch
+	commitObjParams.IfMatchStreamID = opts.IfMatchStreamID
 
 	response, err := db.metainfo.CommitObjectWithResponse(ctx, commitObjParams)
 	if err != nil {
@@ -1038,13 +1053,14 @@ func (db *DB) ObjectFromRawObjectItem(ctx context.Context, bucket, key string, o
 	}
 
 	object := Object{
-		Version:        version(objectInfo.Status, objectInfo.Version),
-		Bucket:         Bucket{Name: bucket},
-		Path:           key,
-		IsPrefix:       objectInfo.IsPrefix(),
-		IsVersioned:    objectInfo.IsVersioned(),
-		IsDeleteMarker: objectInfo.IsDeleteMarker(),
-		IsLatest:       false,
+		Version:         version(objectInfo.Status, objectInfo.Version),
+		StreamVersionID: objectInfo.Version,
+		Bucket:          Bucket{Name: bucket},
+		Path:            key,
+		IsPrefix:        objectInfo.IsPrefix(),
+		IsVersioned:     objectInfo.IsVersioned(),
+		IsDeleteMarker:  objectInfo.IsDeleteMarker(),
+		IsLatest:        false,
 
 		UserData: userData,
 

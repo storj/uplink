@@ -181,6 +181,8 @@ func uploadSegments(ctx context.Context, segmentSource SegmentSource, segmentUpl
 			return Info{}, err
 		}
 		commitObject.IfNoneMatch = beginObject.IfNoneMatch
+		commitObject.IfMatch = beginObject.IfMatch
+		commitObject.IfMatchStreamID = beginObject.IfMatchStreamID
 		aggregator.Schedule(commitObject)
 	}
 

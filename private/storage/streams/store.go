@@ -30,13 +30,15 @@ var mon = monkit.Package()
 
 // Meta info about a stream.
 type Meta struct {
-	Modified    time.Time
-	Expiration  time.Time
-	Size        int64
-	Version     []byte
-	IsVersioned bool
-	Retention   *metaclient.Retention
-	LegalHold   *bool
+	Modified        time.Time
+	Expiration      time.Time
+	Size            int64
+	Version         []byte
+	IsVersioned     bool
+	StreamID        []byte
+	StreamVersionID []byte
+	Retention       *metaclient.Retention
+	LegalHold       *bool
 }
 
 // Store is a store for streams. It embeds the Uploader, which handles all

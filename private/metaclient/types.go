@@ -178,13 +178,15 @@ var (
 
 // Object contains information about a specific object.
 type Object struct {
-	Version        []byte
-	Bucket         Bucket
-	Path           string
-	IsPrefix       bool
-	IsVersioned    bool
-	IsDeleteMarker bool
-	IsLatest       bool
+	Version []byte
+	// StreamVersionID is set for unversioned objects too, unlike Version. Listings don't set it.
+	StreamVersionID []byte
+	Bucket          Bucket
+	Path            string
+	IsPrefix        bool
+	IsVersioned     bool
+	IsDeleteMarker  bool
+	IsLatest        bool
 
 	UserData ObjectUserData
 

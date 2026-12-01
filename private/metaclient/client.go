@@ -190,7 +190,17 @@ type BeginObjectParams struct {
 	Retention Retention
 	LegalHold bool
 
-	IfNoneMatch []string
+	IfNoneMatch     []string
+	IfMatch         []string
+	IfMatchStreamID storj.StreamID
+}
+
+// optionalStreamID returns id for an optional protobuf field, which is nil if id is empty.
+func optionalStreamID(id storj.StreamID) *storj.StreamID {
+	if len(id) == 0 {
+		return nil
+	}
+	return &id
 }
 
 func (params *BeginObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectBeginRequest {
@@ -278,7 +288,9 @@ type CommitObjectParams struct {
 
 	EncryptedUserData
 
-	IfNoneMatch []string
+	IfNoneMatch     []string
+	IfMatch         []string
+	IfMatchStreamID storj.StreamID
 }
 
 func (params *CommitObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectCommitRequest {
@@ -293,6 +305,8 @@ func (params *CommitObjectParams) toRequest(header *pb.RequestHeader) *pb.Object
 		IsChecksumComposite:           params.IsChecksumComposite,
 		EncryptedChecksum:             params.EncryptedChecksum,
 		IfNoneMatch:                   params.IfNoneMatch,
+		IfMatch:                       params.IfMatch,
+		IfMatchStreamId:               optionalStreamID(params.IfMatchStreamID),
 	}
 }
 
@@ -354,6 +368,9 @@ type GetObjectParams struct {
 	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
 	// rather than as a missing object.
 	ReportMissingBucket bool
+	// IncludeDeleteMarker asks the satellite to return the latest version when it's a delete
+	// marker, rather than to report the object as missing.
+	IncludeDeleteMarker bool
 }
 
 func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGetRequest {
@@ -364,6 +381,7 @@ func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGet
 		ObjectVersion:              params.Version,
 		RedundancySchemePerSegment: params.RedundancySchemePerSegment,
 		ReportMissingBucket:        params.ReportMissingBucket,
+		IncludeDeleteMarker:        params.IncludeDeleteMarker,
 	}
 }
 
@@ -845,6 +863,9 @@ type BeginDeleteObjectParams struct {
 	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
 	// rather than as deleting nothing.
 	ReportMissingBucket bool
+
+	IfMatchStreamID storj.StreamID
+	IfMatch         []string
 }
 
 func (params *BeginDeleteObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectBeginDeleteRequest {
@@ -857,6 +878,8 @@ func (params *BeginDeleteObjectParams) toRequest(header *pb.RequestHeader) *pb.O
 		Status:                    params.Status,
 		BypassGovernanceRetention: params.BypassGovernanceRetention,
 		ReportMissingBucket:       params.ReportMissingBucket,
+		IfMatchStreamId:           optionalStreamID(params.IfMatchStreamID),
+		IfMatch:                   params.IfMatch,
 	}
 }
 
@@ -912,6 +935,8 @@ type DeleteObjectsParams struct {
 type RawDeleteObjectsItem struct {
 	EncryptedObjectKey []byte
 	Version            []byte
+	IfMatchStreamID    storj.StreamID
+	IfMatch            []string
 }
 
 func (params *DeleteObjectsParams) toRequest(header *pb.RequestHeader) *pb.DeleteObjectsRequest {
@@ -926,6 +951,8 @@ func (params *DeleteObjectsParams) toRequest(header *pb.RequestHeader) *pb.Delet
 		req.Items = append(req.Items, &pb.DeleteObjectsRequestItem{
 			EncryptedObjectKey: item.EncryptedObjectKey,
 			ObjectVersion:      item.Version,
+			IfMatchStreamId:    optionalStreamID(item.IfMatchStreamID),
+			IfMatch:            item.IfMatch,
 		})
 	}
 	return req

@@ -133,8 +133,11 @@ type DeleteObjectsResultItem = metaclient.DeleteObjectsResultItem
 type VersionedObject struct {
 	uplink.Object
 	Version  []byte
-	ETag     []byte
-	Checksum metaclient.ObjectChecksum
+	StreamID []byte
+	// StreamVersionID is set for unversioned objects too, unlike Version.
+	StreamVersionID []byte
+	ETag            []byte
+	Checksum        metaclient.ObjectChecksum
 	// IsVersioned reports whether VersionedObject is a truly versioned
 	// object, such as an object uploaded to a bucket with versioning
 	// active. VersionedObject not being versioned can happen when it's
@@ -205,7 +208,9 @@ type CopyObjectOptions struct {
 	// must have in order for the copy to succeed. It has no effect if unset.
 	ExpectedChecksumAlgorithm storj.ObjectChecksumAlgorithm
 
-	IfNoneMatch []string
+	IfNoneMatch     []string
+	IfMatch         []string
+	IfMatchStreamID storj.StreamID
 }
 
 // Info returns the last information about the uploaded object.
@@ -219,6 +224,8 @@ func (upload *VersionedUpload) Info() *VersionedObject {
 		obj.System.ContentLength = meta.Size
 		obj.System.Created = meta.Modified
 		obj.Version = meta.Version
+		obj.StreamID = meta.StreamID
+		obj.StreamVersionID = meta.StreamVersionID
 		obj.IsVersioned = meta.IsVersioned
 		obj.Retention = meta.Retention
 		obj.LegalHold = meta.LegalHold
@@ -583,6 +590,8 @@ func CopyObject(ctx context.Context, project *uplink.Project, sourceBucket, sour
 		metaOpts.LegalHold = options.LegalHold
 		metaOpts.ExpectedChecksumAlgorithm = options.ExpectedChecksumAlgorithm
 		metaOpts.IfNoneMatch = options.IfNoneMatch
+		metaOpts.IfMatch = options.IfMatch
+		metaOpts.IfMatchStreamID = options.IfMatchStreamID
 	}
 	obj, err := db.CopyObject(ctx, sourceBucket, sourceKey, sourceVersion, targetBucket, targetKey, metaOpts)
 	if err != nil {
@@ -709,14 +718,16 @@ func convertObject(obj *metaclient.Object) *VersionedObject {
 			},
 			Custom: obj.UserData.Custom,
 		},
-		ETag:           obj.UserData.ETag,
-		Checksum:       obj.UserData.Checksum,
-		Version:        obj.Version,
-		IsVersioned:    obj.IsVersioned,
-		IsDeleteMarker: obj.IsDeleteMarker,
-		IsLatest:       obj.IsLatest,
-		LegalHold:      obj.LegalHold,
-		Retention:      obj.Retention,
+		ETag:            obj.UserData.ETag,
+		Checksum:        obj.UserData.Checksum,
+		Version:         obj.Version,
+		StreamID:        obj.Stream.ID,
+		StreamVersionID: obj.StreamVersionID,
+		IsVersioned:     obj.IsVersioned,
+		IsDeleteMarker:  obj.IsDeleteMarker,
+		IsLatest:        obj.IsLatest,
+		LegalHold:       obj.LegalHold,
+		Retention:       obj.Retention,
 	}
 
 	if object.Custom == nil {
@@ -735,12 +746,14 @@ func convertUplinkObject(obj *uplink.Object) *VersionedObject {
 	privateObj := object_getPrivate(obj)
 
 	return &VersionedObject{
-		Object:      *obj,
-		ETag:        privateObj.ETag,
-		Checksum:    privateObj.Checksum,
-		Version:     privateObj.Version,
-		IsVersioned: privateObj.IsVersioned,
-		IsLatest:    privateObj.IsLatest,
+		Object:          *obj,
+		ETag:            privateObj.ETag,
+		Checksum:        privateObj.Checksum,
+		Version:         privateObj.Version,
+		StreamID:        privateObj.StreamID,
+		StreamVersionID: privateObj.StreamVersionID,
+		IsVersioned:     privateObj.IsVersioned,
+		IsLatest:        privateObj.IsLatest,
 	}
 }
 

@@ -131,7 +131,7 @@ func (project *Project) commitUpload(ctx context.Context, bucket, key string, up
 	}
 	defer func() { err = errs.Combine(err, metainfoDB.Close()) }()
 
-	mObject, err := metainfoDB.CommitObject(ctx, bucket, key, uploadID, opts.UserData, project.encryptionParameters, opts.IfNoneMatch)
+	mObject, err := metainfoDB.CommitObject(ctx, bucket, key, uploadID, project.encryptionParameters, *opts)
 	if err != nil {
 		return nil, convertKnownErrors(err, bucket, key)
 	}

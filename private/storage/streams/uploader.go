@@ -232,6 +232,8 @@ func (u *Uploader) UploadObject(ctx context.Context, bucket, unencryptedKey stri
 		beginObject.Retention = opts.Retention
 		beginObject.LegalHold = opts.LegalHold
 		beginObject.IfNoneMatch = opts.IfNoneMatch
+		beginObject.IfMatch = opts.IfMatch
+		beginObject.IfMatchStreamID = opts.IfMatchStreamID
 	}
 
 	uploader := segmentUploader{

@@ -35,7 +35,9 @@ type CopyObjectOptions struct {
 	// must have in order for the copy to succeed. It has no effect if unset.
 	ExpectedChecksumAlgorithm storj.ObjectChecksumAlgorithm
 
-	IfNoneMatch []string
+	IfNoneMatch     []string
+	IfMatch         []string
+	IfMatchStreamID storj.StreamID
 }
 
 // CopyObject atomically copies object to a different bucket or/and key. Source object version can be specified.
@@ -110,6 +112,8 @@ func (db *DB) CopyObject(ctx context.Context, sourceBucket, sourceKey string, so
 		params.Retention = opts.Retention
 		params.LegalHold = opts.LegalHold
 		params.IfNoneMatch = opts.IfNoneMatch
+		params.IfMatch = opts.IfMatch
+		params.IfMatchStreamID = opts.IfMatchStreamID
 	}
 	obj, err := db.metainfo.FinishCopyObject(ctx, params)
 	if err != nil {

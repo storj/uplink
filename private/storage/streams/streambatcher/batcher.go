@@ -29,6 +29,9 @@ type Info struct {
 	// Version is object version retrieved from CommitObject batch item.
 	Version []byte
 
+	StreamID        []byte
+	StreamVersionID []byte
+
 	// IsVersioned is retrieved from CommitObject batch item.
 	IsVersioned bool
 }
@@ -110,8 +113,10 @@ func (s *Batcher) Batch(ctx context.Context, batchItems ...metaclient.BatchItem)
 			}
 
 			s.info = Info{
-				CreationDate: commitObject.Object.Created,
-				PlainSize:    commitObject.Object.PlainSize,
+				CreationDate:    commitObject.Object.Created,
+				PlainSize:       commitObject.Object.PlainSize,
+				StreamID:        commitObject.Object.StreamID,
+				StreamVersionID: commitObject.Object.Version,
 			}
 			if commitObject.Object.Status == int32(pb.Object_COMMITTED_VERSIONED) {
 				s.info.Version = commitObject.Object.Version

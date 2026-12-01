@@ -9,6 +9,7 @@ import (
 	"github.com/zeebo/errs"
 
 	"storj.io/common/pb"
+	"storj.io/common/storj"
 )
 
 // MutableStream is for manipulating stream information.
@@ -85,12 +86,16 @@ type UploadOptions struct {
 	Retention Retention
 	LegalHold bool
 
-	IfNoneMatch []string
+	IfNoneMatch     []string
+	IfMatch         []string
+	IfMatchStreamID storj.StreamID
 }
 
 // CommitUploadOptions contains additional options for committing an upload.
 type CommitUploadOptions struct {
 	UserData ObjectUserData
 
-	IfNoneMatch []string
+	IfNoneMatch     []string
+	IfMatch         []string
+	IfMatchStreamID storj.StreamID
 }
