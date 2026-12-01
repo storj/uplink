@@ -52,15 +52,21 @@ func (s *rsScheme) NewRebuilder(shareNums []int) (Rebuilder, error) {
 // newRSRebuilder plans the rebuild for shareNums, which performs the decode
 // matrix inversion once instead of once per stripe.
 func newRSRebuilder(fc *infectious.FEC, shareNums []int) (Rebuilder, error) {
-	plan, err := fc.PlanRebuild(shareNums)
-	if err != nil {
+	r := &rsRebuilder{fc: fc}
+	if err := r.Replan(shareNums); err != nil {
 		return nil, err
 	}
-	return &rsRebuilder{rebuilder: plan.NewRebuilder()}, nil
+	return r, nil
 }
 
 type rsRebuilder struct {
-	rebuilder *infectious.Rebuilder
+	fc        *infectious.FEC
+	rebuilder infectious.Rebuilder
+}
+
+// Replan points r at a new set of share numbers, reusing its buffers.
+func (r *rsRebuilder) Replan(shareNums []int) error {
+	return r.rebuilder.Replan(r.fc, shareNums)
 }
 
 func (r *rsRebuilder) Rebuild(in []infectious.Share, out func(infectious.Share)) error {

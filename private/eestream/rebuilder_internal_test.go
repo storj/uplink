@@ -58,8 +58,8 @@ func TestRebuilderFor(t *testing.T) {
 	assert.Same(t, first, s.rebuilderFor(ready(0, 1, 2, 3)), "unchanged ready set must reuse the plan")
 
 	second := s.rebuilderFor(ready(0, 1, 2, 9))
-	require.NotNil(t, second)
-	assert.NotSame(t, first, second, "changed ready set must be replanned")
+	assert.Same(t, first, second, "changed ready set must reuse the rebuilder")
+	assert.Equal(t, []int{0, 1, 2, 9}, second.(*rsRebuilder).rebuilder.Plan().Shares(), "changed ready set must be replanned")
 
 	// too few shares cannot be planned, so the scheme itself is the fallback.
 	assert.Equal(t, Rebuilder(s.scheme), s.rebuilderFor(ready(0, 1)))

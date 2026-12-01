@@ -58,3 +58,10 @@ type Rebuilder interface {
 	// shares are ignored.
 	Rebuild(in []infectious.Share, out func(infectious.Share)) error
 }
+
+// replanner is a Rebuilder that can be pointed at a new set of share numbers,
+// reusing its buffers instead of allocating a new Rebuilder.
+type replanner interface {
+	Rebuilder
+	Replan(shareNums []int) error
+}

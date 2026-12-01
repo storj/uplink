@@ -60,6 +60,7 @@ type StripeReader struct {
 	// only one goroutine calls it.
 	rebuilder    Rebuilder
 	plannedReady []int
+	shareNums    []int
 
 	// working memory for ReadStripes, reused across calls.
 	ready     []int
@@ -290,12 +291,19 @@ func (s *StripeReader) rebuilderFor(ready []int) Rebuilder {
 		return s.rebuilder
 	}
 
-	shareNums := make([]int, len(ready))
-	for i, idx := range ready {
-		shareNums[i] = s.pieces[idx].shareNum
+	s.shareNums = s.shareNums[:0]
+	for _, idx := range ready {
+		s.shareNums = append(s.shareNums, s.pieces[idx].shareNum)
 	}
 
-	rebuilder, err := planner.NewRebuilder(shareNums)
+	// replanning an existing rebuilder reuses its buffers, which matters when
+	// slow pieces keep changing the ready set.
+	if r, ok := s.rebuilder.(replanner); ok && r.Replan(s.shareNums) == nil {
+		s.plannedReady = append(s.plannedReady[:0], ready...)
+		return s.rebuilder
+	}
+
+	rebuilder, err := planner.NewRebuilder(s.shareNums)
 	if err != nil {
 		s.rebuilder = nil
 		return s.scheme
