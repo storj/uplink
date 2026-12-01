@@ -13,7 +13,7 @@ require (
 	storj.io/common v0.0.0-20261124124401-cc2efb62fbfb
 	storj.io/drpc v1.1.0
 	storj.io/eventkit v0.0.0-20260707062648-170ec15e6f3f
-	storj.io/infectious v1.0.1
+	storj.io/infectious v1.1.0
 	storj.io/picobuf v0.9.6
 )
 
