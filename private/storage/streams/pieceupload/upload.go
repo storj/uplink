@@ -72,22 +72,7 @@ func UploadOne(
 			return false, nil, 0, stalls, err
 		}
 
-		var pieceID string
-		if limit.Limit != nil {
-			pieceID = limit.Limit.PieceId.String()
-		}
-
-		var address, noise string
-		if limit.StorageNodeAddress != nil {
-			address = fmt.Sprintf("%-21s", limit.StorageNodeAddress.Address)
-			noise = fmt.Sprintf("%-5t", limit.StorageNodeAddress.NoiseInfo != nil)
-		}
-
-		logCtx := testuplink.WithLogWriterContext(uploadCtx,
-			"piece_id", pieceID,
-			"address", address,
-			"noise", noise,
-		)
+		logCtx := pieceLogContext(uploadCtx, limit)
 
 		success, err := func() (bool, error) {
 			// Handle stall contexts based on stalls availability
@@ -151,4 +136,30 @@ func UploadOne(
 		}
 		return success, tags, node, stalls, err
 	}
+}
+
+// pieceLogContext returns ctx with the piece described for the test log.
+// Describing the piece allocates, so it does so only when someone is
+// listening.
+func pieceLogContext(ctx context.Context, limit *pb.AddressedOrderLimit) context.Context {
+	if testuplink.GetLogWriter(ctx) == nil {
+		return ctx
+	}
+
+	var pieceID string
+	if limit.Limit != nil {
+		pieceID = limit.Limit.PieceId.String()
+	}
+
+	var address, noise string
+	if limit.StorageNodeAddress != nil {
+		address = fmt.Sprintf("%-21s", limit.StorageNodeAddress.Address)
+		noise = fmt.Sprintf("%-5t", limit.StorageNodeAddress.NoiseInfo != nil)
+	}
+
+	return testuplink.WithLogWriterContext(ctx,
+		"piece_id", pieceID,
+		"address", address,
+		"noise", noise,
+	)
 }
