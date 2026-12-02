@@ -15,7 +15,6 @@ import (
 	"github.com/spacemonkeygo/monkit/v3"
 	"github.com/zeebo/errs"
 
-	"storj.io/common/encryption"
 	"storj.io/common/pb"
 	"storj.io/eventkit"
 	"storj.io/uplink/private/eestream"
@@ -231,10 +230,7 @@ type pieceReader struct {
 }
 
 func (r *pieceReader) PieceReader(num int) io.Reader {
-	segment := r.segment.Reader()
-	stripeSize := r.redundancy.StripeSize()
-	paddedData := encryption.PadReader(io.NopCloser(segment), stripeSize)
-	return NewEncodedReader(paddedData, r.redundancy, num)
+	return NewPaddingEncodedReader(r.segment.Reader(), r.redundancy, num)
 }
 
 type segmentResult struct {

@@ -6,15 +6,21 @@ package segmentupload
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"sync"
 	"testing"
 	"testing/iotest"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zeebo/errs"
 
+	"storj.io/common/encryption"
+	"storj.io/common/storj"
 	"storj.io/common/testrand"
 	"storj.io/infectious"
+	"storj.io/uplink/private/eestream"
+	"storj.io/uplink/private/storage/streams/buffer"
 )
 
 func TestEncodedReader(t *testing.T) {
@@ -79,6 +85,11 @@ func TestEncodedReader(t *testing.T) {
 			r := NewEncodedReader(&failingReader{data: data, err: readErr}, rs, 0)
 			_, err := io.ReadAll(r)
 			require.ErrorIs(t, err, readErr)
+
+			// padding must not mistake the error for the end of the data either.
+			r = NewPaddingEncodedReader(&failingReader{data: data, err: readErr}, rs, 0)
+			_, err = io.ReadAll(r)
+			require.ErrorIs(t, err, readErr)
 		}
 	})
 
@@ -101,6 +112,73 @@ func TestEncodedReader(t *testing.T) {
 		_, err = io.ReadAll(r)
 		require.EqualError(t, err, "num must be less than 4")
 	})
+}
+
+func TestPaddingEncodedReader(t *testing.T) {
+	rs, err := eestream.NewRedundancyStrategyFromStorj(storj.RedundancyScheme{
+		Algorithm:      storj.ReedSolomon,
+		ShareSize:      256,
+		RequiredShares: 3,
+		RepairShares:   4,
+		OptimalShares:  5,
+		TotalShares:    6,
+	})
+	require.NoError(t, err)
+	stripe := rs.StripeSize()
+
+	// the piece as produced by padding the data up front
+	expectedPiece := func(t *testing.T, data []byte, num int) []byte {
+		padded := encryption.PadReader(io.NopCloser(bytes.NewReader(data)), stripe)
+		piece, err := io.ReadAll(NewEncodedReader(padded, rs, num))
+		require.NoError(t, err)
+		return piece
+	}
+
+	sizes := []int{0, 1, stripe - 5, stripe - 4, stripe - 3, stripe, 3*stripe + 17, 2<<20 + 3*stripe + 7}
+	for _, size := range sizes {
+		data := testrand.BytesInt(size)
+
+		t.Run(fmt.Sprintf("bytes reader %d", size), func(t *testing.T) {
+			for num := 0; num < rs.TotalCount(); num++ {
+				piece, err := io.ReadAll(NewPaddingEncodedReader(bytes.NewReader(data), rs, num))
+				require.NoError(t, err)
+				require.Equal(t, expectedPiece(t, data, num), piece)
+			}
+		})
+
+		t.Run(fmt.Sprintf("segment buffer %d", size), func(t *testing.T) {
+			// a small write ahead keeps the readers waiting for the writer.
+			buf := buffer.New(buffer.NewChunkBackend(int64(size)), 1000)
+
+			pieces := make([][]byte, rs.TotalCount())
+			errs := make([]error, rs.TotalCount())
+			var wg sync.WaitGroup
+			for num := range pieces {
+				r := buf.Reader()
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					pieces[num], errs[num] = io.ReadAll(NewPaddingEncodedReader(r, rs, num))
+				}()
+			}
+
+			for p := data; len(p) > 0; {
+				n := min(len(p), 1+testrand.Intn(3000))
+				_, err := buf.Write(p[:n])
+				require.NoError(t, err)
+				p = p[n:]
+			}
+			buf.DoneWriting(nil)
+
+			wg.Wait()
+			buf.DoneReading(nil)
+
+			for num, piece := range pieces {
+				require.NoError(t, errs[num])
+				require.Equal(t, expectedPiece(t, data, num), piece)
+			}
+		})
+	}
 }
 
 // failingReader returns data and then err. It panics when it is read many

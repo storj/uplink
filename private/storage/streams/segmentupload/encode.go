@@ -4,11 +4,13 @@
 package segmentupload
 
 import (
+	"bytes"
 	"errors"
 	"io"
 
 	"github.com/zeebo/errs"
 
+	"storj.io/common/encryption"
 	"storj.io/uplink/private/eestream"
 )
 
@@ -19,28 +21,40 @@ var readBatchSize = 32 << 10
 
 // EncodedReader provides a redundant piece for given reader.
 type EncodedReader struct {
-	r          io.Reader
-	rs         eestream.RedundancyStrategy
-	num        int
-	stripeSize int
-	stripes    []byte // whole stripes read from r
-	shares     []byte // encoded shares, shares[pos:] are not returned yet
-	pos        int
-	err        error
+	stripes stripeSource
+	rs      eestream.RedundancyStrategy
+	num     int
+	shares  []byte // encoded shares, shares[pos:] are not returned yet
+	pos     int
+	err     error
 }
 
 // NewEncodedReader provides a reader that returns a redundant piece for the
-// reader using the given redundancy strategy and piece number.
+// reader using the given redundancy strategy and piece number. The data in r
+// must already be padded to a multiple of the stripe size.
 func NewEncodedReader(r io.Reader, rs eestream.RedundancyStrategy, num int) *EncodedReader {
+	return newEncodedReader(r, rs, num, false)
+}
+
+// NewPaddingEncodedReader is like NewEncodedReader, but r holds unpadded data
+// and it is padded the same way as encryption.PadReader does.
+func NewPaddingEncodedReader(r io.Reader, rs eestream.RedundancyStrategy, num int) *EncodedReader {
+	return newEncodedReader(r, rs, num, true)
+}
+
+func newEncodedReader(r io.Reader, rs eestream.RedundancyStrategy, num int, pad bool) *EncodedReader {
 	stripeSize := rs.StripeSize()
 	stripes := max(1, readBatchSize/stripeSize)
 	return &EncodedReader{
-		r:          r,
-		rs:         rs,
-		num:        num,
-		stripeSize: stripeSize,
-		stripes:    make([]byte, stripes*stripeSize),
-		shares:     make([]byte, 0, stripes*rs.ErasureShareSize()),
+		stripes: stripeSource{
+			r:          r,
+			pad:        pad,
+			stripeSize: stripeSize,
+			buf:        make([]byte, stripes*stripeSize),
+		},
+		rs:     rs,
+		num:    num,
+		shares: make([]byte, 0, stripes*rs.ErasureShareSize()),
 	}
 }
 
@@ -53,7 +67,7 @@ func (er *EncodedReader) Read(p []byte) (n int, err error) {
 
 	for len(p) > 0 {
 		if er.pos == len(er.shares) {
-			if err := er.nextStripes(); err != nil {
+			if err := er.stripes.next(er.encodeShares); err != nil {
 				er.err = err
 				if errors.Is(err, io.EOF) {
 					break
@@ -71,22 +85,59 @@ func (er *EncodedReader) Read(p []byte) (n int, err error) {
 	return n, er.err
 }
 
-// nextStripes reads the next whole stripes from r and encodes their num-th
-// erasure shares into shares. It returns io.EOF when there are no more
-// stripes.
-func (er *EncodedReader) nextStripes() error {
-	n, err := readFull(er.r, er.stripes)
+// encodeShares encodes the num-th erasure share of each of the stripes into
+// shares.
+func (er *EncodedReader) encodeShares(stripes []byte) error {
+	stripeSize, shareSize := er.stripes.stripeSize, er.rs.ErasureShareSize()
+	count := len(stripes) / stripeSize
+	er.shares, er.pos = er.shares[:count*shareSize], 0
+	for i := range count {
+		stripe := stripes[i*stripeSize : (i+1)*stripeSize]
+		share := er.shares[i*shareSize : (i+1)*shareSize]
+		if err := er.rs.EncodeSingle(stripe, share, er.num); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stripeSource reads the data of a segment as whole stripes.
+type stripeSource struct {
+	r          io.Reader
+	pad        bool // whether the end of the data still has to be padded
+	stripeSize int
+	buf        []byte // stripes copied from r
+}
+
+// next calls fn with the next whole stripes from r, as many as fit in buf.
+// When padding, the leftover at the end of the data is padded and read after
+// the stripes before it. It returns io.EOF when the stripes have run out.
+func (s *stripeSource) next(fn func(stripes []byte) error) error {
+	n, err := readFull(s.r, s.buf)
 	switch {
-	case err == nil:
-	case !errors.Is(err, io.EOF):
+	case err != nil && !errors.Is(err, io.EOF):
 		return errs.Wrap(err)
+	case n == len(s.buf):
+		return fn(s.buf)
+	case s.pad:
+		// everything before the leftover was whole stripes, so padding the
+		// leftover alone pads the same as padding all of the data.
+		whole := n - n%s.stripeSize
+		leftover := bytes.Clone(s.buf[whole:n])
+		s.r = encryption.PadReader(io.NopCloser(bytes.NewReader(leftover)), s.stripeSize)
+		s.pad = false
+		if whole == 0 {
+			return s.next(fn)
+		}
+		return fn(s.buf[:whole])
 	case n == 0:
 		return io.EOF
-	case n%er.stripeSize != 0:
+	case n%s.stripeSize != 0:
 		return errs.Wrap(io.ErrUnexpectedEOF)
+	default:
+		// the last stripes are fewer, but whole
+		return fn(s.buf[:n])
 	}
-	// the last stripes may be fewer, but they are whole
-	return er.encodeShares(er.stripes[:n])
 }
 
 // readFull reads from r until buf is full or r ends. Unlike io.ReadFull, it
@@ -99,20 +150,4 @@ func readFull(r io.Reader, buf []byte) (n int, err error) {
 		n += nn
 	}
 	return n, err
-}
-
-// encodeShares encodes the num-th erasure share of each of the stripes into
-// shares.
-func (er *EncodedReader) encodeShares(stripes []byte) error {
-	shareSize := er.rs.ErasureShareSize()
-	count := len(stripes) / er.stripeSize
-	er.shares, er.pos = er.shares[:count*shareSize], 0
-	for i := range count {
-		stripe := stripes[i*er.stripeSize : (i+1)*er.stripeSize]
-		share := er.shares[i*shareSize : (i+1)*shareSize]
-		if err := er.rs.EncodeSingle(stripe, share, er.num); err != nil {
-			return err
-		}
-	}
-	return nil
 }
