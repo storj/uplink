@@ -79,14 +79,14 @@ func (download *Download) Read(data []byte) (n int, err error) {
 		return 0, Error.New("already closed")
 	}
 
+	if download.length <= 0 {
+		return 0, io.EOF
+	}
+
 	if download.reader == nil {
 		if err := download.resetReader(false); err != nil {
 			return 0, download.problemDetection(err)
 		}
-	}
-
-	if download.length <= 0 {
-		return 0, io.EOF
 	}
 	if download.length < int64(len(data)) {
 		data = data[:download.length]
@@ -200,9 +200,13 @@ func (download *Download) Close() error {
 	return download.reader.Close()
 }
 
+// resetReader replaces the reader with a new one from the current offset.
+// When that fails, the download is left without a reader, so that the next
+// Read tries again rather than reading from the closed one.
 func (download *Download) resetReader(nextSegmentErrorDetection bool) error {
 	if download.reader != nil {
 		err := download.reader.Close()
+		download.reader = nil
 		if err != nil {
 			return err
 		}
@@ -218,11 +222,11 @@ func (download *Download) resetReader(nextSegmentErrorDetection bool) error {
 		return err
 	}
 
-	download.reader, err = rr.Range(download.ctx, download.offset, download.length)
+	reader, err := rr.Range(download.ctx, download.offset, download.length)
 	if err != nil {
 		return err
 	}
-
+	download.reader = reader
 	return nil
 }
 
