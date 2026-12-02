@@ -212,6 +212,10 @@ func (s *Store) Get(ctx context.Context, bucket, unencryptedKey string, info met
 		return nil, errs.New("invalid final offset %d; expected %d", offset, object.Size)
 	}
 
+	if prefetchBytesRemaining <= 0 {
+		// prefetching never starts without a threshold
+		return ranger.Concat(rangers...), nil
+	}
 	return ranger.ConcatWithOpts(ranger.ConcatOpts{
 		Prefetch:                   true,
 		ForceReads:                 prefetchForceReads,
