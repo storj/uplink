@@ -125,6 +125,7 @@ func (project *Project) downloadObjectWithVersion(ctx context.Context, bucket, k
 // Download is a download from Storj Network.
 type Download struct {
 	mu       sync.Mutex
+	closed   bool
 	download *stream.Download
 	object   *metaclient.Object
 	bucket   string
@@ -165,6 +166,16 @@ func (download *Download) Read(p []byte) (n int, err error) {
 
 // Close closes the reader of the download.
 func (download *Download) Close() error {
+	download.mu.Lock()
+	closed := download.closed
+	download.closed = true
+	download.mu.Unlock()
+	if closed {
+		// the stream reports that it is closed, without the cleanup and
+		// the event running again
+		return convertKnownErrors(download.download.Close(), download.bucket, download.object.Path)
+	}
+
 	track := download.stats.trackWorking()
 	err := errs.Combine(
 		download.download.Close(),
