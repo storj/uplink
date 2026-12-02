@@ -246,7 +246,8 @@ func (dr *decodedRanger) Range(ctx context.Context, offset, length int64) (_ io.
 	// offset might start a few bytes in, potentially discard the initial bytes
 	_, err = io.CopyN(io.Discard, r, offset-firstBlock*int64(dr.es.StripeSize()))
 	if err != nil {
-		return nil, Error.Wrap(err)
+		// closing r also cancels ctx, which stops its goroutines
+		return nil, Error.Wrap(errs.Combine(err, r.Close()))
 	}
 	// length might not have included all of the blocks, limit what we return
 	return readcloser.LimitReadCloser(r, length), nil
