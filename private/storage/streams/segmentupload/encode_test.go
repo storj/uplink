@@ -115,6 +115,8 @@ func TestEncodedReader(t *testing.T) {
 }
 
 func TestPaddingEncodedReader(t *testing.T) {
+	// a stripe size of 768 does not divide the 1MiB chunks of the buffer,
+	// so some stripes are split across two chunks and cannot be viewed.
 	rs, err := eestream.NewRedundancyStrategyFromStorj(storj.RedundancyScheme{
 		Algorithm:      storj.ReedSolomon,
 		ShareSize:      256,
@@ -147,7 +149,8 @@ func TestPaddingEncodedReader(t *testing.T) {
 		})
 
 		t.Run(fmt.Sprintf("segment buffer %d", size), func(t *testing.T) {
-			// a small write ahead keeps the readers waiting for the writer.
+			// a small write ahead keeps the readers waiting for the writer, which
+			// makes them take both the view and the copying path.
 			buf := buffer.New(buffer.NewChunkBackend(int64(size)), 1000)
 
 			pieces := make([][]byte, rs.TotalCount())

@@ -14,17 +14,27 @@ import (
 	"storj.io/uplink/private/eestream"
 )
 
-// readBatchSize is roughly how much an EncodedReader reads from the segment
-// at once. Reading a single stripe at a time makes every piece reader contend
+// readBatchSize is roughly how much an EncodedReader encodes from the segment
+// at once. Taking a single stripe at a time makes every piece reader contend
 // on the segment buffer for every few KiB.
 var readBatchSize = 32 << 10
+
+// viewReader is a reader that can hand out its next bytes without copying
+// them. It is implemented by the segment buffer readers.
+type viewReader interface {
+	// ReadView consumes up to n of the next bytes, a multiple of unit, and
+	// calls fn with them. It returns false without consuming anything when it
+	// cannot do so, and the caller should use Read instead.
+	ReadView(n, unit int, fn func([]byte) error) (ok bool, err error)
+}
 
 // EncodedReader provides a redundant piece for given reader.
 type EncodedReader struct {
 	stripes stripeSource
 	rs      eestream.RedundancyStrategy
 	num     int
-	shares  []byte // encoded shares, shares[pos:] are not returned yet
+	encode  func(stripes []byte) error // encodeShares, bound once
+	shares  []byte                     // encoded shares, shares[pos:] are not returned yet
 	pos     int
 	err     error
 }
@@ -38,6 +48,9 @@ func NewEncodedReader(r io.Reader, rs eestream.RedundancyStrategy, num int) *Enc
 
 // NewPaddingEncodedReader is like NewEncodedReader, but r holds unpadded data
 // and it is padded the same way as encryption.PadReader does.
+//
+// When r can hand out its bytes without copying, as the segment buffer readers
+// can, stripes are encoded straight from r's memory, a batch at a time.
 func NewPaddingEncodedReader(r io.Reader, rs eestream.RedundancyStrategy, num int) *EncodedReader {
 	return newEncodedReader(r, rs, num, true)
 }
@@ -45,17 +58,30 @@ func NewPaddingEncodedReader(r io.Reader, rs eestream.RedundancyStrategy, num in
 func newEncodedReader(r io.Reader, rs eestream.RedundancyStrategy, num int, pad bool) *EncodedReader {
 	stripeSize := rs.StripeSize()
 	stripes := max(1, readBatchSize/stripeSize)
-	return &EncodedReader{
+	batchSize := stripes * stripeSize
+
+	// with views, copying is only the fallback, so a stripe at a time will do.
+	view, _ := r.(viewReader)
+	copySize := batchSize
+	if view != nil {
+		copySize = stripeSize
+	}
+
+	er := &EncodedReader{
 		stripes: stripeSource{
 			r:          r,
+			view:       view,
 			pad:        pad,
 			stripeSize: stripeSize,
-			buf:        make([]byte, stripes*stripeSize),
+			batchSize:  batchSize,
+			buf:        make([]byte, copySize),
 		},
 		rs:     rs,
 		num:    num,
 		shares: make([]byte, 0, stripes*rs.ErasureShareSize()),
 	}
+	er.encode = er.encodeShares
+	return er
 }
 
 // Read reads the redundant piece data.
@@ -67,7 +93,7 @@ func (er *EncodedReader) Read(p []byte) (n int, err error) {
 
 	for len(p) > 0 {
 		if er.pos == len(er.shares) {
-			if err := er.stripes.next(er.encodeShares); err != nil {
+			if err := er.stripes.next(er.encode); err != nil {
 				er.err = err
 				if errors.Is(err, io.EOF) {
 					break
@@ -104,15 +130,25 @@ func (er *EncodedReader) encodeShares(stripes []byte) error {
 // stripeSource reads the data of a segment as whole stripes.
 type stripeSource struct {
 	r          io.Reader
-	pad        bool // whether the end of the data still has to be padded
+	view       viewReader // set when r can hand out its bytes without copying
+	pad        bool       // whether the end of the data still has to be padded
 	stripeSize int
+	batchSize  int    // the most a view hands out at once
 	buf        []byte // stripes copied from r
 }
 
-// next calls fn with the next whole stripes from r, as many as fit in buf.
-// When padding, the leftover at the end of the data is padded and read after
-// the stripes before it. It returns io.EOF when the stripes have run out.
+// next calls fn with the next whole stripes: up to batchSize of them straight
+// from the view, otherwise copied from r, as many as fit in buf. When padding,
+// the leftover at the end of the data is padded and read after the stripes
+// before it. It returns io.EOF when the stripes have run out.
 func (s *stripeSource) next(fn func(stripes []byte) error) error {
+	if s.view != nil {
+		ok, err := s.view.ReadView(s.batchSize, s.stripeSize, fn)
+		if ok || err != nil {
+			return errs.Wrap(err)
+		}
+	}
+
 	n, err := readFull(s.r, s.buf)
 	switch {
 	case err != nil && !errors.Is(err, io.EOF):
@@ -125,7 +161,7 @@ func (s *stripeSource) next(fn func(stripes []byte) error) error {
 		whole := n - n%s.stripeSize
 		leftover := bytes.Clone(s.buf[whole:n])
 		s.r = encryption.PadReader(io.NopCloser(bytes.NewReader(leftover)), s.stripeSize)
-		s.pad = false
+		s.view, s.pad = nil, false
 		if whole == 0 {
 			return s.next(fn)
 		}
