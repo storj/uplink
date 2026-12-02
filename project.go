@@ -170,6 +170,7 @@ func (project *Project) getStreamsStore(ctx context.Context) (_ *streams.Store, 
 	if err != nil {
 		return nil, packageError.Wrap(err)
 	}
+	streamStore.SetDecodeParallelism(project.config.decodeParallelism)
 
 	return streamStore, nil
 }

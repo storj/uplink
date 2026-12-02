@@ -54,10 +54,27 @@ type StripeReader struct {
 	runningPieces   atomic.Int32
 	inactive        atomic.Bool
 
+	// parallelism is the most decoders that decode the stripes of a
+	// ReadStripes call at once.
+	parallelism int
+
 	// working memory for ReadStripes, reused across calls. Only one
 	// goroutine calls ReadStripes.
-	ready   []int
-	decoder *stripeDecoder
+	ready    []int
+	decoders []*stripeDecoder
+	errs     []error
+}
+
+// minStripesPerDecoder keeps the decoding of a few stripes on one goroutine,
+// where starting more would cost more than it saves.
+const minStripesPerDecoder = 8
+
+// decoder returns the i-th decoder, creating it when needed.
+func (s *StripeReader) decoder(i int) *stripeDecoder {
+	for len(s.decoders) <= i {
+		s.decoders = append(s.decoders, newStripeDecoder(s.scheme, s.errorDetection))
+	}
+	return s.decoders[i]
 }
 
 // NewStripeReader makes a new StripeReader using the provided map of share
@@ -93,7 +110,6 @@ func NewStripeReader(readers map[int]io.ReadCloser, scheme ErasureScheme, totalS
 		scheme:         scheme,
 		totalStripes:   int32(totalStripes),
 		errorDetection: errorDetection,
-		decoder:        newStripeDecoder(scheme, errorDetection),
 	}
 	s.start()
 	return s
@@ -380,7 +396,7 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 	}
 
 	// okay, we have a enough share readers ready.
-	err = s.decoder.decode(s.pieces, ready, int(s.returnedStripes), int(stripesFound), out)
+	err = s.decodeStripes(ready, int(s.returnedStripes), int(stripesFound-s.returnedStripes), out)
 	if err != nil {
 		if needsMoreShares(err) {
 			if s.bundy.IncreaseNeededShares() {
@@ -407,8 +423,37 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 	return out[:int(stripes)*s.scheme.StripeSize()], int(stripes), nil
 }
 
-// stripeDecoder decodes stripes from pieces, keeping its rebuilder and
-// working memory between calls.
+// decodeStripes decodes count stripes from first on from the ready pieces
+// into out, splitting them between decoders running at once when there are
+// enough of them.
+func (s *StripeReader) decodeStripes(ready []int, first, count int, out []byte) error {
+	parts := 1
+	if !s.errorDetection {
+		parts = max(1, min(s.parallelism, count/minStripesPerDecoder))
+	}
+	if parts == 1 {
+		return s.decoder(0).decode(s.pieces, ready, first, first+count, out)
+	}
+
+	if cap(s.errs) < parts {
+		s.errs = make([]error, parts)
+	}
+	s.errs = s.errs[:parts]
+	clear(s.errs)
+
+	stripeSize := s.scheme.StripeSize()
+	var wg sync.WaitGroup
+	for i := range parts {
+		d, from, to := s.decoder(i), first+count*i/parts, first+count*(i+1)/parts
+		part := out[(from-first)*stripeSize : (to-first)*stripeSize]
+		wg.Go(func() { s.errs[i] = d.decode(s.pieces, ready, from, to, part) })
+	}
+	wg.Wait()
+	return errors.Join(s.errs...)
+}
+
+// stripeDecoder decodes stripes from pieces. Each has its own rebuilder and
+// working memory, so several can decode at once.
 type stripeDecoder struct {
 	scheme         ErasureScheme
 	errorDetection bool

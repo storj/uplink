@@ -76,6 +76,10 @@ type Config struct {
 	// Object content is still encrypted as usual.
 	disableObjectKeyEncryption bool
 
+	// decodeParallelism is the most goroutines that decode a downloaded segment
+	// at once. With 0 or 1, a segment is decoded on the reading goroutine.
+	decodeParallelism int
+
 	// disableBackgroundQoS tells the uplink library to not try setting background
 	// QoS flags on the network sockets. This will impact the congestion control
 	// profile as well.
@@ -152,6 +156,18 @@ func config_setSatelliteConnectionPool(config *Config, pool *rpcpool.Pool) {
 //go:linkname config_setMaximumBufferSize
 func config_setMaximumBufferSize(config *Config, maximumBufferSize int) {
 	config.maximumBufferSize = maximumBufferSize
+}
+
+// config_setDecodeParallelism exposes setting decodeParallelism.
+//
+// NB: this is used with linkname in internal/expose.
+// It needs to be updated when this is updated.
+//
+//lint:ignore U1000, used with linkname
+//nolint:unused
+//go:linkname config_setDecodeParallelism
+func config_setDecodeParallelism(config *Config, parallelism int) {
+	config.decodeParallelism = parallelism
 }
 
 // disableObjectKeyEncryption exposes setting disableObjectKeyEncryption.

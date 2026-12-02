@@ -28,6 +28,11 @@ func ConfigSetSatelliteConnectionPool(*uplink.Config, *rpcpool.Pool)
 //go:linkname ConfigSetMaximumBufferSize storj.io/uplink.config_setMaximumBufferSize
 func ConfigSetMaximumBufferSize(*uplink.Config, int)
 
+// ConfigSetDecodeParallelism exposes Config.setDecodeParallelism.
+//
+//go:linkname ConfigSetDecodeParallelism storj.io/uplink.config_setDecodeParallelism
+func ConfigSetDecodeParallelism(*uplink.Config, int)
+
 // ConfigDisableObjectKeyEncryption exposes Config.disableObjectKeyEncryption.
 //
 //go:linkname ConfigDisableObjectKeyEncryption storj.io/uplink.config_disableObjectKeyEncryption

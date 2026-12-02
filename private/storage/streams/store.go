@@ -46,6 +46,8 @@ type Store struct {
 
 	metainfo *metaclient.Client
 	ec       ecclient.Client
+
+	decodeParallelism int
 }
 
 // NewStreamStore constructs a stream store.
@@ -62,6 +64,12 @@ func NewStreamStore(metainfo *metaclient.Client, ec ecclient.Client, segmentSize
 		metainfo: metainfo,
 		ec:       ec,
 	}, nil
+}
+
+// SetDecodeParallelism sets the most goroutines that decode a downloaded
+// segment at once. With 0 or 1, a segment is decoded on the reading goroutine.
+func (s *Store) SetDecodeParallelism(parallelism int) {
+	s.decodeParallelism = parallelism
 }
 
 // ErrorDetection is a struct that contains information about whether error detection is enabled
@@ -356,7 +364,7 @@ func (s *Store) Ranger(ctx context.Context, response metaclient.DownloadSegmentW
 		return nil, err
 	}
 
-	rr, err = s.ec.Get(ctx, limits, info.PiecePrivateKey, redundancy, info.EncryptedSize, ecclient.GetOptions{ErrorDetection: errorDetection})
+	rr, err = s.ec.Get(ctx, limits, info.PiecePrivateKey, redundancy, info.EncryptedSize, ecclient.GetOptions{ErrorDetection: errorDetection, DecodeParallelism: s.decodeParallelism})
 	return rr, err
 }
 

@@ -26,6 +26,10 @@ var mon = monkit.Package()
 // GetOptions is a struct of options for Get.
 type GetOptions struct {
 	ErrorDetection bool
+
+	// DecodeParallelism is the most goroutines that decode a segment at once.
+	// With 0 or 1, the segment is decoded on the reading goroutine.
+	DecodeParallelism int
 }
 
 // Client defines an interface for storing erasure coded data to piece store nodes.
@@ -136,7 +140,7 @@ func (ec *ecClient) Get(ctx context.Context, limits []*pb.AddressedOrderLimit, p
 		}
 	}
 
-	rr, err = eestream.Decode(rrs, es, ec.memoryLimit, opts.ErrorDetection)
+	rr, err = eestream.DecodeParallel(rrs, es, ec.memoryLimit, opts.ErrorDetection, opts.DecodeParallelism)
 	if err != nil {
 		return nil, Error.Wrap(err)
 	}

@@ -41,6 +41,12 @@ type decodedReader struct {
 // if forceErrorDetection is set to true then k+1 pieces will be always
 // required for decoding, so corrupted pieces can be detected.
 func DecodeReaders2(ctx context.Context, cancel func(), rs map[int]io.ReadCloser, es ErasureScheme, expectedSize int64, mbm int, forceErrorDetection bool) io.ReadCloser {
+	return decodeReaders(ctx, cancel, rs, es, expectedSize, mbm, forceErrorDetection, 1)
+}
+
+// decodeReaders is DecodeReaders2 with the stripes of a read decoded by up to
+// parallelism goroutines at once.
+func decodeReaders(ctx context.Context, cancel func(), rs map[int]io.ReadCloser, es ErasureScheme, expectedSize int64, mbm int, forceErrorDetection bool, parallelism int) io.ReadCloser {
 	defer mon.Task()(&ctx)(nil)
 	if expectedSize < 0 {
 		return readcloser.FatalReadCloser(Error.New("negative expected size"))
@@ -56,9 +62,14 @@ func DecodeReaders2(ctx context.Context, cancel func(), rs map[int]io.ReadCloser
 	expectedStripes := expectedSize / int64(es.StripeSize())
 
 	// Decoding a single stripe at a time means waking up every piece reader for
-	// every few KiB, so decode up to 256 KiB at once, but don't allocate more
-	// than a small download needs.
-	outbufSize := max(int64(es.StripeSize()), min(256*1024, expectedSize))
+	// every few KiB, so decode up to 256 KiB at once, or 1 MiB when the stripes
+	// of a call are decoded in parallel, but don't allocate more than a small
+	// download needs.
+	outbufSize := int64(256 * 1024)
+	if parallelism > 1 {
+		outbufSize = 1024 * 1024
+	}
+	outbufSize = max(int64(es.StripeSize()), min(outbufSize, expectedSize))
 	dr := &decodedReader{
 		readers:         rs,
 		scheme:          es,
@@ -67,6 +78,7 @@ func DecodeReaders2(ctx context.Context, cancel func(), rs map[int]io.ReadCloser
 	}
 
 	dr.stripeReader = NewStripeReader(rs, es, int(expectedStripes), forceErrorDetection)
+	dr.stripeReader.parallelism = parallelism
 
 	dr.ctx, dr.cancel = ctx, cancel
 	// Kick off a goroutine to watch for context cancelation.
@@ -154,6 +166,7 @@ type decodedRanger struct {
 	inSize              int64
 	mbm                 int // max buffer memory
 	forceErrorDetection bool
+	parallelism         int
 }
 
 // Decode takes a map of Rangers and an ErasureScheme and returns a combined
@@ -165,6 +178,13 @@ type decodedRanger struct {
 // if forceErrorDetection is set to true then k+1 pieces will be always
 // required for decoding, so corrupted pieces can be detected.
 func Decode(rrs map[int]ranger.Ranger, es ErasureScheme, mbm int, forceErrorDetection bool) (ranger.Ranger, error) {
+	return DecodeParallel(rrs, es, mbm, forceErrorDetection, 1)
+}
+
+// DecodeParallel is like Decode, but the stripes of a read are decoded by up
+// to parallelism goroutines at once. With parallelism 0 or 1, or with error
+// detection, they are decoded on the reading goroutine, as by Decode.
+func DecodeParallel(rrs map[int]ranger.Ranger, es ErasureScheme, mbm int, forceErrorDetection bool, parallelism int) (ranger.Ranger, error) {
 	if err := checkMBM(mbm); err != nil {
 		return nil, err
 	}
@@ -193,6 +213,7 @@ func Decode(rrs map[int]ranger.Ranger, es ErasureScheme, mbm int, forceErrorDete
 		inSize:              size,
 		mbm:                 mbm,
 		forceErrorDetection: forceErrorDetection,
+		parallelism:         parallelism,
 	}, nil
 }
 
@@ -221,7 +242,7 @@ func (dr *decodedRanger) Range(ctx context.Context, offset, length int64) (_ io.
 	}
 
 	// decode from all those ranges
-	r := DecodeReaders2(ctx, cancel, readers, dr.es, blockCount*int64(dr.es.StripeSize()), dr.mbm, dr.forceErrorDetection)
+	r := decodeReaders(ctx, cancel, readers, dr.es, blockCount*int64(dr.es.StripeSize()), dr.mbm, dr.forceErrorDetection, dr.parallelism)
 	// offset might start a few bytes in, potentially discard the initial bytes
 	_, err = io.CopyN(io.Discard, r, offset-firstBlock*int64(dr.es.StripeSize()))
 	if err != nil {
