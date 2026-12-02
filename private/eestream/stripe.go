@@ -54,18 +54,10 @@ type StripeReader struct {
 	runningPieces   atomic.Int32
 	inactive        atomic.Bool
 
-	// rebuilder rebuilds stripes made up of the pieces in plannedReady,
-	// hoisting the decode matrix inversion out of the per-stripe work. It is
-	// nil until the first planned rebuild. Only ReadStripes touches these, and
-	// only one goroutine calls it.
-	rebuilder    Rebuilder
-	plannedReady []int
-	shareNums    []int
-
-	// working memory for ReadStripes, reused across calls.
-	ready     []int
-	fecShares []infectious.Share
-	held      []*Batch
+	// working memory for ReadStripes, reused across calls. Only one
+	// goroutine calls ReadStripes.
+	ready   []int
+	decoder *stripeDecoder
 }
 
 // NewStripeReader makes a new StripeReader using the provided map of share
@@ -101,6 +93,7 @@ func NewStripeReader(readers map[int]io.ReadCloser, scheme ErasureScheme, totalS
 		scheme:         scheme,
 		totalStripes:   int32(totalStripes),
 		errorDetection: errorDetection,
+		decoder:        newStripeDecoder(scheme, errorDetection),
 	}
 	s.start()
 	return s
@@ -268,52 +261,6 @@ func (s *StripeReader) CloseAndWait() error {
 	return nil
 }
 
-// rebuilderFor returns a Rebuilder for the share numbers of the given ready
-// pieces, reusing the cached one while the ready set does not change. Schemes
-// that cannot plan rebuilds, and planning failures, fall back to the scheme
-// itself, which reports any real problem with the shares per stripe as before.
-func (s *StripeReader) rebuilderFor(ready []int) Rebuilder {
-	// RedundancyStrategy embeds ErasureScheme, and embedding an interface in a
-	// struct promotes only that interface's methods, so the scheme has to be
-	// unwrapped before asking whether it can plan rebuilds.
-	scheme := s.scheme
-	if rs, ok := scheme.(RedundancyStrategy); ok {
-		scheme = rs.ErasureScheme
-	}
-
-	planner, ok := scheme.(RebuilderScheme)
-	if !ok {
-		return s.scheme
-	}
-
-	// ready is always in piece index order, so equal sets compare equal here.
-	if s.rebuilder != nil && slices.Equal(ready, s.plannedReady) {
-		return s.rebuilder
-	}
-
-	s.shareNums = s.shareNums[:0]
-	for _, idx := range ready {
-		s.shareNums = append(s.shareNums, s.pieces[idx].shareNum)
-	}
-
-	// replanning an existing rebuilder reuses its buffers, which matters when
-	// slow pieces keep changing the ready set.
-	if r, ok := s.rebuilder.(replanner); ok && r.Replan(s.shareNums) == nil {
-		s.plannedReady = append(s.plannedReady[:0], ready...)
-		return s.rebuilder
-	}
-
-	rebuilder, err := planner.NewRebuilder(s.shareNums)
-	if err != nil {
-		s.rebuilder = nil
-		return s.scheme
-	}
-
-	s.rebuilder = rebuilder
-	s.plannedReady = append(s.plannedReady[:0], ready...)
-	return rebuilder
-}
-
 func (s *StripeReader) combineErrs() error {
 	var errsGroup errs.Group
 	for idx := range s.pieces {
@@ -433,70 +380,15 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 	}
 
 	// okay, we have a enough share readers ready.
-
-	// working memory for erasure share calls, reused across calls.
-	fecShares, held := s.fecShares[:0], s.held[:0]
-	defer func() { s.fecShares, s.held = fecShares[:0], held[:0] }()
-
-	// the shares are the same for every stripe in this batch, so the rebuild
-	// can be planned once for all of them.
-	var rebuilder Rebuilder = s.scheme
-	if !s.errorDetection {
-		rebuilder = s.rebuilderFor(ready)
-	}
-
-	// outslice is assigned per stripe, but the closure over it is only
-	// allocated once for the whole batch.
-	var outslice []byte
-	writeShare := func(r infectious.Share) {
-		copy(outslice[r.Number*len(r.Data):(r.Number+1)*len(r.Data)], r.Data)
-	}
-
-	// we're going to loop through the stripesFound - s.returnedStripes new
-	// stripes we have available.
-	for stripe := int(s.returnedStripes); stripe < int(stripesFound); stripe++ {
-		stripeOffset := (stripe - int(s.returnedStripes)) * s.scheme.StripeSize()
-		if debugEnabled {
-			fmt.Println("core piecing together stripe", stripe, "and writing at offset", stripeOffset)
-		}
-
-		outslice = out[stripeOffset : stripeOffset+s.scheme.StripeSize()]
-
-		fecShares, held = fecShares[:0], held[:0]
-
-		for _, idx := range ready {
-			data, batch, err := s.pieces[idx].buffer.ReadShare(stripe)
-			if err != nil {
-				for _, b := range held {
-					b.Release()
-				}
-				return nil, 0, Error.New("unexpected error: %w", err)
+	err = s.decoder.decode(s.pieces, ready, int(s.returnedStripes), int(stripesFound), out)
+	if err != nil {
+		if needsMoreShares(err) {
+			if s.bundy.IncreaseNeededShares() {
+				// just start over now
+				return s.ReadStripes(ctx, nextStripe, out)
 			}
-			held = append(held, batch)
-			fecShares = append(fecShares, infectious.Share{
-				Number: s.pieces[idx].shareNum,
-				Data:   data})
 		}
-
-		if s.errorDetection {
-			_, err = s.scheme.Decode(outslice, fecShares)
-		} else {
-			err = rebuilder.Rebuild(fecShares, writeShare)
-		}
-
-		for _, b := range held {
-			b.Release()
-		}
-
-		if err != nil {
-			if needsMoreShares(err) {
-				if s.bundy.IncreaseNeededShares() {
-					// just start over now
-					return s.ReadStripes(ctx, nextStripe, out)
-				}
-			}
-			return nil, 0, Error.New("error decoding data: %w", err)
-		}
+		return nil, 0, err
 	}
 
 	// okay, we're about to say we got a bunch of shares, so let's tell all the
@@ -513,6 +405,130 @@ func (s *StripeReader) ReadStripes(ctx context.Context, nextStripe int64, out []
 	}
 
 	return out[:int(stripes)*s.scheme.StripeSize()], int(stripes), nil
+}
+
+// stripeDecoder decodes stripes from pieces, keeping its rebuilder and
+// working memory between calls.
+type stripeDecoder struct {
+	scheme         ErasureScheme
+	errorDetection bool
+
+	// rebuilder rebuilds stripes made up of the pieces in plannedReady,
+	// hoisting the decode matrix inversion out of the per-stripe work. It is
+	// nil until the first planned rebuild.
+	rebuilder    Rebuilder
+	plannedReady []int
+	shareNums    []int
+
+	shares     []infectious.Share
+	held       []*Batch // the batches holding shares
+	stripe     []byte   // the stripe being rebuilt
+	writeShare func(infectious.Share)
+}
+
+func newStripeDecoder(scheme ErasureScheme, errorDetection bool) *stripeDecoder {
+	d := &stripeDecoder{scheme: scheme, errorDetection: errorDetection}
+	d.writeShare = func(r infectious.Share) {
+		copy(d.stripe[r.Number*len(r.Data):(r.Number+1)*len(r.Data)], r.Data)
+	}
+	return d
+}
+
+// decode decodes the stripes [from, to) from the ready pieces into out, which
+// starts at stripe from.
+func (d *stripeDecoder) decode(pieces []pieceReader, ready []int, from, to int, out []byte) error {
+	// the shares are the same for every stripe, so the rebuild can be planned
+	// once for all of them.
+	var rebuilder Rebuilder = d.scheme
+	if !d.errorDetection {
+		rebuilder = d.rebuilderFor(pieces, ready)
+	}
+
+	stripeSize := d.scheme.StripeSize()
+	for stripe := from; stripe < to; stripe++ {
+		offset := (stripe - from) * stripeSize
+		if debugEnabled {
+			fmt.Println("core piecing together stripe", stripe, "and writing at offset", offset)
+		}
+		d.stripe = out[offset : offset+stripeSize]
+
+		d.shares = d.shares[:0]
+		for _, idx := range ready {
+			data, batch, err := pieces[idx].buffer.ReadShare(stripe)
+			if err != nil {
+				d.release()
+				return Error.New("unexpected error: %w", err)
+			}
+			d.held = append(d.held, batch)
+			d.shares = append(d.shares, infectious.Share{Number: pieces[idx].shareNum, Data: data})
+		}
+
+		var err error
+		if d.errorDetection {
+			_, err = d.scheme.Decode(d.stripe, d.shares)
+		} else {
+			err = rebuilder.Rebuild(d.shares, d.writeShare)
+		}
+		d.release()
+		if err != nil {
+			return Error.New("error decoding data: %w", err)
+		}
+	}
+	return nil
+}
+
+// release releases the batches holding the shares of the stripe.
+func (d *stripeDecoder) release() {
+	for _, b := range d.held {
+		b.Release()
+	}
+	d.held = d.held[:0]
+}
+
+// rebuilderFor returns a Rebuilder for the share numbers of the given ready
+// pieces, reusing the cached one while the ready set does not change. Schemes
+// that cannot plan rebuilds, and planning failures, fall back to the scheme
+// itself, which reports any real problem with the shares per stripe as before.
+func (d *stripeDecoder) rebuilderFor(pieces []pieceReader, ready []int) Rebuilder {
+	// RedundancyStrategy embeds ErasureScheme, and embedding an interface in a
+	// struct promotes only that interface's methods, so the scheme has to be
+	// unwrapped before asking whether it can plan rebuilds.
+	scheme := d.scheme
+	if rs, ok := scheme.(RedundancyStrategy); ok {
+		scheme = rs.ErasureScheme
+	}
+
+	planner, ok := scheme.(RebuilderScheme)
+	if !ok {
+		return d.scheme
+	}
+
+	// ready is always in piece index order, so equal sets compare equal here.
+	if d.rebuilder != nil && slices.Equal(ready, d.plannedReady) {
+		return d.rebuilder
+	}
+
+	d.shareNums = d.shareNums[:0]
+	for _, idx := range ready {
+		d.shareNums = append(d.shareNums, pieces[idx].shareNum)
+	}
+
+	// replanning an existing rebuilder reuses its buffers, which matters when
+	// slow pieces keep changing the ready set.
+	if r, ok := d.rebuilder.(replanner); ok && r.Replan(d.shareNums) == nil {
+		d.plannedReady = append(d.plannedReady[:0], ready...)
+		return d.rebuilder
+	}
+
+	rebuilder, err := planner.NewRebuilder(d.shareNums)
+	if err != nil {
+		d.rebuilder = nil
+		return d.scheme
+	}
+
+	d.rebuilder = rebuilder
+	d.plannedReady = append(d.plannedReady[:0], ready...)
+	return rebuilder
 }
 
 func needsMoreShares(err error) bool {

@@ -40,6 +40,7 @@ func TestRebuilderFor(t *testing.T) {
 
 	// pieces are indexed in map iteration order, so find the indexes of the
 	// share numbers this test wants rather than assuming they line up.
+	d := newStripeDecoder(s.scheme, false)
 	indexOf := map[int]int{}
 	for idx := range s.pieces {
 		indexOf[s.pieces[idx].shareNum] = idx
@@ -52,18 +53,18 @@ func TestRebuilderFor(t *testing.T) {
 		return idxs
 	}
 
-	first := s.rebuilderFor(ready(0, 1, 2, 3))
+	first := d.rebuilderFor(s.pieces, ready(0, 1, 2, 3))
 	require.NotEqual(t, Rebuilder(s.scheme), first, "scheme must support planned rebuilds")
 
-	assert.Same(t, first, s.rebuilderFor(ready(0, 1, 2, 3)), "unchanged ready set must reuse the plan")
+	assert.Same(t, first, d.rebuilderFor(s.pieces, ready(0, 1, 2, 3)), "unchanged ready set must reuse the plan")
 
-	second := s.rebuilderFor(ready(0, 1, 2, 9))
+	second := d.rebuilderFor(s.pieces, ready(0, 1, 2, 9))
 	assert.Same(t, first, second, "changed ready set must reuse the rebuilder")
 	assert.Equal(t, []int{0, 1, 2, 9}, second.(*rsRebuilder).rebuilder.Plan().Shares(), "changed ready set must be replanned")
 
 	// too few shares cannot be planned, so the scheme itself is the fallback.
-	assert.Equal(t, Rebuilder(s.scheme), s.rebuilderFor(ready(0, 1)))
-	assert.Nil(t, s.rebuilder, "a failed plan must not be cached")
+	assert.Equal(t, Rebuilder(s.scheme), d.rebuilderFor(s.pieces, ready(0, 1)))
+	assert.Nil(t, d.rebuilder, "a failed plan must not be cached")
 }
 
 // TestRebuilderForUnplannableScheme checks the fallback for schemes that
@@ -78,7 +79,7 @@ func TestRebuilderForUnplannableScheme(t *testing.T) {
 	}, unplannableScheme{NewRSScheme(fc, 256)}, 1, false)
 	defer func() { _ = s.Close() }()
 
-	assert.Equal(t, Rebuilder(s.scheme), s.rebuilderFor([]int{0, 1}))
+	assert.Equal(t, Rebuilder(s.scheme), newStripeDecoder(s.scheme, false).rebuilderFor(s.pieces, []int{0, 1}))
 }
 
 // unplannableScheme hides the underlying scheme's RebuilderScheme
