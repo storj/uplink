@@ -443,6 +443,24 @@ func ListObjectVersions(ctx context.Context, project *uplink.Project, bucket str
 	return versions, obj.More, nil
 }
 
+// ListObjectVersionsForObject returns the versions of the object at key, including its
+// unversioned (null) version.
+func ListObjectVersionsForObject(ctx context.Context, project *uplink.Project, bucket, key string) (versions []metaclient.ObjectVersion, err error) {
+	defer mon.Task()(&ctx)(&err)
+
+	db, err := dialMetainfoDB(ctx, project)
+	if err != nil {
+		return nil, packageConvertKnownErrors(err, bucket, key)
+	}
+	defer func() { err = errs.Combine(err, db.Close()) }()
+
+	versions, err = db.ObjectVersions(ctx, bucket, key)
+	if err != nil {
+		return nil, packageConvertKnownErrors(err, bucket, key)
+	}
+	return versions, nil
+}
+
 // ListObjects returns a list of objects.
 func ListObjects(ctx context.Context, project *uplink.Project, bucket string, options *ListObjectsOptions) (_ []*VersionedObject, more bool, err error) {
 	defer mon.Task()(&ctx)(&err)

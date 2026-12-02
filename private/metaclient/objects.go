@@ -841,6 +841,77 @@ func (db *DB) ListSegments(ctx context.Context, params ListSegmentsParams) (resp
 	return result, nil
 }
 
+// ObjectVersion identifies one version of an object.
+type ObjectVersion struct {
+	Version        []byte
+	IsVersioned    bool
+	IsDeleteMarker bool
+}
+
+// ObjectVersions returns the versions of the object at key, latest first, including its
+// unversioned (null) version. It lists by the exact encrypted key, so it does not scan the
+// bucket's other keys.
+func (db *DB) ObjectVersions(ctx context.Context, bucket, key string) (versions []ObjectVersion, err error) {
+	defer mon.Task()(&ctx)(&err)
+
+	if bucket == "" {
+		return nil, ErrNoBucket.New("")
+	}
+	if key == "" {
+		return nil, ErrNoPath.New("")
+	}
+
+	encPath, err := encryption.EncryptPathWithStoreCipher(bucket, paths.NewUnencrypted(key), db.encStore)
+	if err != nil {
+		return nil, err
+	}
+	encKey := encPath.Raw()
+	if len(encKey) == 0 {
+		return nil, errClass.New("empty encrypted object key")
+	}
+
+	// A list cursor is relative to the prefix, and the satellite prepends the prefix to it, so
+	// list from the key without its last byte and resume within the key with the suffix of the
+	// last listed item.
+	prefix := encKey[:len(encKey)-1]
+	var cursor, versionCursor []byte
+	for {
+		items, more, err := db.metainfo.ListObjects(ctx, ListObjectsParams{
+			Bucket:                []byte(bucket),
+			EncryptedPrefix:       []byte(prefix),
+			EncryptedCursor:       cursor,
+			VersionCursor:         versionCursor,
+			Limit:                 1000,
+			IncludeSystemMetadata: true,
+			Recursive:             true,
+			IncludeAllVersions:    true,
+			ArbitraryPrefix:       true,
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		for _, item := range items {
+			// The response strips the listed prefix from the keys.
+			if prefix+string(item.EncryptedObjectKey) != encKey {
+				continue
+			}
+			versions = append(versions, ObjectVersion{
+				Version:        item.Version,
+				IsVersioned:    item.IsVersioned(),
+				IsDeleteMarker: item.IsDeleteMarker(),
+			})
+		}
+
+		if !more || len(items) == 0 {
+			return versions, nil
+		}
+		last := items[len(items)-1]
+		cursor = last.EncryptedObjectKey
+		versionCursor = last.Version
+	}
+}
+
 // GetObject returns information about an object.
 func (db *DB) GetObject(ctx context.Context, bucket, key string, version []byte) (info Object, err error) {
 	defer mon.Task()(&ctx)(&err)

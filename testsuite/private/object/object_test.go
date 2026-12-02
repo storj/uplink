@@ -1266,6 +1266,59 @@ func TestObject_Versioning(t *testing.T) {
 	})
 }
 
+func TestListObjectVersionsForObject(t *testing.T) {
+	testplanet.Run(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 0, UplinkCount: 1,
+	}, func(t *testing.T, ctx *testcontext.Context, planet *testplanet.Planet) {
+		bucketName := "test-bucket"
+		objectKey := "test-object"
+		err := planet.Uplinks[0].CreateBucket(ctx, planet.Satellites[0], bucketName)
+		require.NoError(t, err)
+
+		project, err := planet.Uplinks[0].OpenProject(ctx, planet.Satellites[0])
+		require.NoError(t, err)
+		defer ctx.Check(project.Close)
+
+		// The object is written while versioning is off, so it has the null version.
+		err = planet.Uplinks[0].Upload(ctx, planet.Satellites[0], bucketName, objectKey, testrand.Bytes(memory.KiB))
+		require.NoError(t, err)
+		require.NoError(t, bucket.SetBucketVersioning(ctx, project, bucketName, true))
+
+		// A versioned version above the null version.
+		err = planet.Uplinks[0].Upload(ctx, planet.Satellites[0], bucketName, objectKey, testrand.Bytes(memory.KiB))
+		require.NoError(t, err)
+
+		versions, err := object.ListObjectVersionsForObject(ctx, project, bucketName, objectKey)
+		require.NoError(t, err)
+		require.Len(t, versions, 2)
+
+		var nullVersion []byte
+		versioned := 0
+		for _, version := range versions {
+			if version.IsVersioned {
+				versioned++
+				continue
+			}
+			nullVersion = version.Version
+		}
+		require.Equal(t, 1, versioned)
+		require.NotEmpty(t, nullVersion)
+
+		// The null version is addressable by its stream version.
+		_, err = object.StatObject(ctx, project, bucketName, objectKey, nullVersion)
+		require.NoError(t, err)
+
+		// Deleting it removes only the null version.
+		_, err = object.DeleteObject(ctx, project, bucketName, objectKey, nullVersion, nil)
+		require.NoError(t, err)
+
+		versions, err = object.ListObjectVersionsForObject(ctx, project, bucketName, objectKey)
+		require.NoError(t, err)
+		require.Len(t, versions, 1)
+		require.True(t, versions[0].IsVersioned)
+	})
+}
+
 func TestListObjectVersions_SingleObject_TwoVersions(t *testing.T) {
 	testplanet.Run(t, testplanet.Config{
 		SatelliteCount:   1,
