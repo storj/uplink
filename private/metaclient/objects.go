@@ -841,8 +841,20 @@ func (db *DB) ListSegments(ctx context.Context, params ListSegmentsParams) (resp
 	return result, nil
 }
 
+// GetObjectOptions contains additional options for GetObject.
+type GetObjectOptions struct {
+	// IncludeDeleteMarker returns the latest version when it is a delete
+	// marker instead of reporting the object as not found.
+	IncludeDeleteMarker bool
+}
+
 // GetObject returns information about an object.
 func (db *DB) GetObject(ctx context.Context, bucket, key string, version []byte) (info Object, err error) {
+	return db.GetObjectWithOptions(ctx, bucket, key, version, GetObjectOptions{})
+}
+
+// GetObjectWithOptions returns information about an object.
+func (db *DB) GetObjectWithOptions(ctx context.Context, bucket, key string, version []byte, options GetObjectOptions) (info Object, err error) {
 	defer mon.Task()(&ctx)(&err)
 
 	if bucket == "" {
@@ -863,6 +875,7 @@ func (db *DB) GetObject(ctx context.Context, bucket, key string, version []byte)
 		EncryptedObjectKey:         []byte(encPath.Raw()),
 		Version:                    version,
 		RedundancySchemePerSegment: true,
+		IncludeDeleteMarker:        options.IncludeDeleteMarker,
 	})
 	if err != nil {
 		return Object{}, err
@@ -1007,6 +1020,29 @@ func (db *DB) fillUserData(bucket, key string, id storj.StreamID, userData Objec
 func (db *DB) ObjectFromRawObjectItem(ctx context.Context, bucket, key string, objectInfo RawObjectItem) (Object, error) {
 	if objectInfo.Bucket == "" { // zero objectInfo
 		return Object{}, nil
+	}
+
+	if objectInfo.IsDeleteMarker() {
+		// A delete marker has no encrypted metadata to decrypt.
+		return Object{
+			Version:        version(objectInfo.Status, objectInfo.Version),
+			Bucket:         Bucket{Name: bucket},
+			Path:           key,
+			IsVersioned:    objectInfo.IsVersioned(),
+			IsDeleteMarker: true,
+
+			Created:  objectInfo.Created, // TODO: use correct field
+			Modified: objectInfo.Created, // TODO: use correct field
+			Expires:  objectInfo.Expires, // TODO: use correct field
+
+			LegalHold: objectInfo.LegalHold,
+			Retention: objectInfo.Retention,
+
+			Stream: Stream{
+				ID:   objectInfo.StreamID,
+				Size: objectInfo.PlainSize,
+			},
+		}, nil
 	}
 
 	streamInfo, streamMeta, userData, err := db.typedDecryptStreamInfo(ctx, bucket, paths.NewUnencrypted(key), objectInfo.EncryptedUserData)

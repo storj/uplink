@@ -316,8 +316,20 @@ func GetObjectIPSummary(ctx context.Context, config uplink.Config, access *uplin
 	return summary, packageError.Wrap(err)
 }
 
+// StatObjectOptions contains additional options for StatObject.
+type StatObjectOptions struct {
+	// IncludeDeleteMarker returns the latest version when it is a delete
+	// marker instead of reporting the object as not found.
+	IncludeDeleteMarker bool
+}
+
 // StatObject returns information about an object at the specific key and version.
 func StatObject(ctx context.Context, project *uplink.Project, bucket, key string, version []byte) (info *VersionedObject, err error) {
+	return StatObjectWithOptions(ctx, project, bucket, key, version, nil)
+}
+
+// StatObjectWithOptions returns information about an object at the specific key and version.
+func StatObjectWithOptions(ctx context.Context, project *uplink.Project, bucket, key string, version []byte, options *StatObjectOptions) (info *VersionedObject, err error) {
 	defer mon.Task()(&ctx)(&err)
 
 	db, err := dialMetainfoDB(ctx, project)
@@ -326,7 +338,12 @@ func StatObject(ctx context.Context, project *uplink.Project, bucket, key string
 	}
 	defer func() { err = errs.Combine(err, db.Close()) }()
 
-	obj, err := db.GetObject(ctx, bucket, key, version)
+	var getOptions metaclient.GetObjectOptions
+	if options != nil {
+		getOptions.IncludeDeleteMarker = options.IncludeDeleteMarker
+	}
+
+	obj, err := db.GetObjectWithOptions(ctx, bucket, key, version, getOptions)
 	if err != nil {
 		return nil, packageConvertKnownErrors(err, bucket, key)
 	}

@@ -350,6 +350,10 @@ type GetObjectParams struct {
 	Version            []byte
 
 	RedundancySchemePerSegment bool
+
+	// IncludeDeleteMarker returns the latest version when it is a delete
+	// marker instead of reporting the object as not found.
+	IncludeDeleteMarker bool
 }
 
 func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGetRequest {
@@ -359,6 +363,7 @@ func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGet
 		EncryptedObjectKey:         params.EncryptedObjectKey,
 		ObjectVersion:              params.Version,
 		RedundancySchemePerSegment: params.RedundancySchemePerSegment,
+		IncludeDeleteMarker:        params.IncludeDeleteMarker,
 	}
 }
 
