@@ -25,6 +25,7 @@ import (
 	"storj.io/uplink/internal/privateprops"
 	"storj.io/uplink/private/eestream/scheduler"
 	"storj.io/uplink/private/metaclient"
+	"storj.io/uplink/private/storage/streams"
 	"storj.io/uplink/private/testuplink"
 )
 
@@ -183,11 +184,20 @@ func (project *Project) UploadPart(ctx context.Context, bucket, key, uploadID st
 
 	ctx, cancel := context.WithCancel(ctx)
 	upload.cancel = cancel
+	defer func() {
+		if err != nil {
+			cancel()
+			if upload.streams != nil {
+				err = errs.Combine(err, upload.streams.Close())
+			}
+		}
+	}()
 
 	streams, err := project.getStreamsStore(ctx)
 	if err != nil {
 		return nil, convertKnownErrors(err, bucket, key)
 	}
+	upload.streams = streams
 
 	sched := scheduler.New(project.concurrentSegmentUploadConfig.SchedulerOptions)
 	u, err := streams.UploadPart(ctx, bucket, key, decodedStreamID, int32(partNumber), upload.userDataCh, sched)
@@ -352,6 +362,7 @@ type PartUpload struct {
 	aborted    bool
 	cancel     context.CancelFunc
 	upload     streamUpload
+	streams    *streams.Store
 	bucket     string
 	key        string
 	part       *Part
@@ -439,6 +450,7 @@ func (upload *PartUpload) Commit() error {
 
 	err := errs.Combine(
 		upload.upload.Commit(),
+		upload.streams.Close(),
 		upload.tracker.Close(),
 	)
 	upload.stats.flagFailure(err)
@@ -473,6 +485,7 @@ func (upload *PartUpload) Abort() error {
 
 	err := errs.Combine(
 		upload.upload.Abort(),
+		upload.streams.Close(),
 		upload.tracker.Close(),
 	)
 	upload.stats.flagFailure(err)
