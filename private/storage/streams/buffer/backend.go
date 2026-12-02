@@ -16,6 +16,14 @@ type Backend interface {
 	io.Closer
 }
 
+// viewBackend is a Backend that can hand out its bytes without copying them.
+//
+// ViewAt holds the backend's read lock while fn runs, so Close cannot release
+// the memory under fn.
+type viewBackend interface {
+	ViewAt(off int64, n int, fn func([]byte) error) (ok bool, err error)
+}
+
 const (
 	standardMaxEncryptedSegmentSize = 67254016
 
@@ -93,6 +101,23 @@ func (u *MemoryBackend) ReadAt(p []byte, off int64) (n int, err error) {
 		return 0, io.EOF
 	}
 	return copy(p, u.buf[off:l]), nil
+}
+
+// ViewAt calls fn with the n bytes at off without copying them. The slice
+// passed to fn must not be used after fn returns. It returns false without
+// calling fn when the bytes have not been written yet.
+func (u *MemoryBackend) ViewAt(off int64, n int, fn func([]byte) error) (ok bool, err error) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+
+	if u.closed {
+		return false, io.ErrClosedPipe
+	}
+	end := off + int64(n)
+	if off < 0 || n <= 0 || end > u.len.Load() {
+		return false, nil
+	}
+	return true, fn(u.buf[off:end:end])
 }
 
 // Close releases memory and causes future calls to ReadAt and Write to fail.
@@ -208,6 +233,30 @@ func (u *ChunkBackend) ReadAt(p []byte, off int64) (n int, err error) {
 		chunkOff = 0
 	}
 	return n, nil
+}
+
+// ViewAt calls fn with the n bytes at off without copying them. The slice
+// passed to fn must not be used after fn returns. It returns false without
+// calling fn when the bytes have not been written yet or when they are split
+// across two chunks.
+func (u *ChunkBackend) ViewAt(off int64, n int, fn func([]byte) error) (ok bool, err error) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+
+	if u.closed {
+		return false, io.ErrClosedPipe
+	}
+	if off < 0 || n <= 0 || off+int64(n) > u.end.Load() {
+		return false, nil
+	}
+
+	chunkIdx, chunkOff := chunkPosition(off)
+	chunkEnd := chunkOff + int64(n)
+	if chunkEnd > chunkSize {
+		return false, nil
+	}
+	chunk := u.chunks[chunkIdx].Load()
+	return true, fn(chunk[chunkOff:chunkEnd:chunkEnd])
 }
 
 // Close releases memory and causes future calls to ReadAt and Write to fail.

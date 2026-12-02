@@ -115,3 +115,42 @@ func (w *bufferReader) Read(p []byte) (n int, err error) {
 	}
 	return n, nil
 }
+
+// ReadView consumes up to n of the next bytes without copying them: fn is
+// called with a slice that refers to them in the backend and holds a multiple
+// of unit bytes, and the slice must not be used after fn returns. It waits
+// until a unit is written, and then takes the whole units written so far, up
+// to n bytes, without waiting for more. When fewer than unit bytes are
+// available, or the backend cannot hand them out as one slice, ReadView returns
+// false without consuming anything and the caller should use Read instead. If
+// fn returns an error, the bytes still count as consumed.
+func (w *bufferReader) ReadView(n, unit int, fn func([]byte) error) (ok bool, err error) {
+	viewer, isViewer := w.buffer.(viewBackend)
+	if !isViewer || unit <= 0 || n < unit {
+		return false, nil
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	// wait for a unit only: waiting for all n bytes would hold back a reader
+	// behind the others until the writer writes more, although it has bytes
+	// to view already.
+	m, _, err := w.cursor.WaitRead(w.read + int64(unit))
+	if err != nil {
+		return false, err
+	}
+	m = max(m, min(w.read+int64(n), w.cursor.written.Load()))
+	size := (m - w.read) / int64(unit) * int64(unit)
+	if size == 0 {
+		return false, nil
+	}
+
+	ok, err = viewer.ViewAt(w.read, int(size), fn)
+	if !ok {
+		return false, err
+	}
+	w.read += size
+	w.cursor.ReadTo(w.read)
+	return true, err
+}
