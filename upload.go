@@ -84,6 +84,14 @@ func (project *Project) uploadObjectWithRetention(ctx context.Context, bucket, k
 	info := obj.Info()
 
 	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		if err != nil {
+			cancel()
+			if upload.streams != nil {
+				err = errs.Combine(err, upload.streams.Close())
+			}
+		}
+	}()
 
 	upload.cancel = cancel
 	upload.object = &info
