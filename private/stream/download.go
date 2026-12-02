@@ -107,6 +107,11 @@ func (download *Download) Read(data []byte) (n int, err error) {
 }
 
 func (download *Download) problemDetection(err error) error {
+	if download.ctx.Err() != nil {
+		// retrying cannot help once the download is cancelled or past its
+		// deadline, however the error that says so is wrapped
+		return err
+	}
 	if encryption.ErrDecryptFailed.Has(err) {
 		download.evenkitEvent("decryption-failure", err)
 

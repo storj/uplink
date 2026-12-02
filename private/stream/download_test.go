@@ -4,7 +4,13 @@
 package stream
 
 import (
+	"context"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,4 +37,37 @@ func TestMaybeSatStreamID(t *testing.T) {
 	}
 
 	require.Equal(t, hex.EncodeToString(maybeSatStreamID(bytes)), "")
+}
+
+// A timeout of an inner context, such as rpc's dial timeout, is a network
+// error to retry, while the download's own context is alive.
+func TestIsNetworkConnectionError(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		retry bool
+	}{
+		{nil, false},
+		{errors.New("boom"), false},
+		{syscall.ECONNRESET, true},
+		{&net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, true},
+		{fmt.Errorf("dial: %w", context.DeadlineExceeded), true},
+	} {
+		require.Equal(t, tc.retry, isNetworkConnectionError(tc.err), "%v", tc.err)
+	}
+}
+
+// Once the download's own context is done, no error is retried. The
+// download has no streams store, so a retry would panic.
+func TestProblemDetectionStopsWithTheContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	<-ctx.Done()
+	download := &Download{ctx: ctx}
+	for _, err := range []error{
+		ctx.Err(),
+		fmt.Errorf("piece: %w", ctx.Err()),
+		syscall.ECONNRESET,
+	} {
+		require.Equal(t, err, download.problemDetection(err))
+	}
 }
