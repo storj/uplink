@@ -391,6 +391,10 @@ type DeleteObjectOptions struct {
 
 	IfMatchStreamID storj.StreamID
 	IfMatch         []string
+
+	// NullVersion selects the object's null version: the unversioned version
+	// that predates versioning, or one written while versioning was suspended.
+	NullVersion bool
 }
 
 // DeleteObject deletes an object from database.
@@ -414,6 +418,7 @@ func (db *DB) DeleteObject(ctx context.Context, bucket, key string, version []by
 		Bucket:                    []byte(bucket),
 		EncryptedObjectKey:        []byte(encPath.Raw()),
 		Version:                   version,
+		NullVersion:               options.NullVersion,
 		BypassGovernanceRetention: options.BypassGovernanceRetention,
 		ReportMissingBucket:       options.ReportMissingBucket,
 		IfMatchStreamID:           options.IfMatchStreamID,
@@ -438,12 +443,16 @@ type DeleteObjectsItem struct {
 	Version         []byte
 	IfMatchStreamID storj.StreamID
 	IfMatch         []string
+	// NullVersion selects the object's null version instead of the version
+	// named by Version or the last committed version.
+	NullVersion bool
 }
 
 // DeleteObjectsResultItem represents the result of an individual DeleteObjects deletion.
 type DeleteObjectsResultItem struct {
-	ObjectKey        string
-	RequestedVersion []byte
+	ObjectKey            string
+	RequestedVersion     []byte
+	RequestedNullVersion bool
 
 	Removed *DeleteObjectsResultItemRemoved
 	Marker  *DeleteObjectsResultItemMarker
@@ -481,9 +490,10 @@ func (db *DB) DeleteObjects(ctx context.Context, bucket string, items []DeleteOb
 		if err != nil {
 			if encryption.ErrMissingEncryptionBase.Has(err) {
 				resultItems = append(resultItems, DeleteObjectsResultItem{
-					ObjectKey:        item.ObjectKey,
-					RequestedVersion: item.Version,
-					Status:           storj.DeleteObjectsStatusUnauthorized,
+					ObjectKey:            item.ObjectKey,
+					RequestedVersion:     item.Version,
+					RequestedNullVersion: item.NullVersion,
+					Status:               storj.DeleteObjectsStatusUnauthorized,
 				})
 				continue
 			}
@@ -495,6 +505,7 @@ func (db *DB) DeleteObjects(ctx context.Context, bucket string, items []DeleteOb
 			Version:            item.Version,
 			IfMatchStreamID:    item.IfMatchStreamID,
 			IfMatch:            item.IfMatch,
+			NullVersion:        item.NullVersion,
 		})
 	}
 
@@ -514,11 +525,12 @@ func (db *DB) DeleteObjects(ctx context.Context, bucket string, items []DeleteOb
 		}
 
 		resultItems = append(resultItems, DeleteObjectsResultItem{
-			ObjectKey:        unencPath.Raw(),
-			RequestedVersion: rawItem.RequestedVersion,
-			Removed:          rawItem.Removed,
-			Marker:           rawItem.Marker,
-			Status:           rawItem.Status,
+			ObjectKey:            unencPath.Raw(),
+			RequestedVersion:     rawItem.RequestedVersion,
+			RequestedNullVersion: rawItem.RequestedNullVersion,
+			Removed:              rawItem.Removed,
+			Marker:               rawItem.Marker,
+			Status:               rawItem.Status,
 		})
 	}
 
@@ -787,6 +799,10 @@ type DownloadOptions struct {
 	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
 	// rather than as a missing object.
 	ReportMissingBucket bool
+
+	// NullVersion selects the object's null version: the unversioned version
+	// that predates versioning, or one written while versioning was suspended.
+	NullVersion bool
 }
 
 // DownloadInfo contains response for DownloadObject.
@@ -821,6 +837,7 @@ func (db *DB) DownloadObject(ctx context.Context, bucket, key string, version []
 		Range:               options.Range,
 		ServerSideCopy:      options.ServerSideCopy,
 		ReportMissingBucket: options.ReportMissingBucket,
+		NullVersion:         options.NullVersion,
 	})
 	if err != nil {
 		return DownloadInfo{}, err
@@ -886,6 +903,10 @@ type GetObjectOptions struct {
 	// IncludeDeleteMarker returns the latest version when it's a delete marker, rather than
 	// ErrObjectNotFound. It has no effect with a version.
 	IncludeDeleteMarker bool
+
+	// NullVersion selects the object's null version: the unversioned version
+	// that predates versioning, or one written while versioning was suspended.
+	NullVersion bool
 }
 
 // GetObject returns information about an object.
@@ -917,6 +938,7 @@ func (db *DB) GetObjectWithOptions(ctx context.Context, bucket, key string, vers
 		RedundancySchemePerSegment: true,
 		ReportMissingBucket:        options.ReportMissingBucket,
 		IncludeDeleteMarker:        options.IncludeDeleteMarker,
+		NullVersion:                options.NullVersion,
 	})
 	if err != nil {
 		return Object{}, err
