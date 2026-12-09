@@ -665,5 +665,5 @@ storj.io/monkit-jaeger v0.0.0-20261105083904-1200d4f8f72d h1:I4XD6oEjpEtjSQ7xCm/
 storj.io/monkit-jaeger v0.0.0-20261105083904-1200d4f8f72d/go.mod h1:ZS8oCmCdx8/cSCbQBeT3BSAgxqoHPclTerizqn5i+Os=
 storj.io/picobuf v0.9.6 h1:chGu7zEffHpeOWzHmkZgt83JUPrLTVm08YAcE/4gXOY=
 storj.io/picobuf v0.9.6/go.mod h1:sYpkLKWLNg4VfH5URsK1Dw8K3RqKmhER3uTwtN7grK8=
-storj.io/storj v1.167.0-rc.0.20261202223850-49e47391db3e h1:PfwpOPt5GIoUYIj2fSLsu2qPgmAUjkxGk6tMShKpasg=
-storj.io/storj v1.167.0-rc.0.20261202223850-49e47391db3e/go.mod h1:wlwkfA+UoNK76AGsNIKjrWZmcIQM7YLVasm9N8o+G6Y=
+storj.io/storj v1.167.0-rc.0.20261209003517-ee025da992fe h1:KALiu584q5rIHRb+z+lB581nuzPbnBj6Bk+VYn/nTu4=
+storj.io/storj v1.167.0-rc.0.20261209003517-ee025da992fe/go.mod h1:wlwkfA+UoNK76AGsNIKjrWZmcIQM7YLVasm9N8o+G6Y=
