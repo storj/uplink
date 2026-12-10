@@ -6,18 +6,22 @@ package object_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zeebo/errs"
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 
 	"storj.io/common/grant"
 	"storj.io/common/macaroon"
@@ -1275,6 +1279,93 @@ func TestCopyObjectUserData(t *testing.T) {
 		require.ErrorIs(t, err, errUserData)
 		_, err = object.StatObject(ctx, project, bucketName, "failed", nil)
 		require.ErrorIs(t, err, uplink.ErrObjectNotFound)
+	})
+}
+
+// TestCopyObjectUserDataSourceOverwritten copies a source with new metadata while other uploads
+// keep replacing it, and checks that each copy's metadata belongs to the data it copied. A copy
+// whose source version is gone fails as not found.
+func TestCopyObjectUserDataSourceOverwritten(t *testing.T) {
+	testplanet.Run(t, testplanet.Config{
+		SatelliteCount: 1, StorageNodeCount: 0, UplinkCount: 1, EnableTiDB: true,
+		Reconfigure: testplanet.Reconfigure{
+			Satellite: func(log *zap.Logger, index int, config *satellite.Config) {
+				// The uploads replace one object faster than the limiters allow.
+				config.Metainfo.RateLimiter.Enabled = false
+				config.Metainfo.UploadLimiter.Enabled = false
+			},
+		},
+	}, func(t *testing.T, ctx *testcontext.Context, planet *testplanet.Planet) {
+		project, err := planet.Uplinks[0].OpenProject(ctx, planet.Satellites[0])
+		require.NoError(t, err)
+		defer ctx.Check(project.Close)
+
+		bucketName := testrand.BucketName()
+		require.NoError(t, planet.Uplinks[0].CreateBucket(ctx, planet.Satellites[0], bucketName))
+
+		// Each upload's data and metadata hold the same number.
+		upload := func(n int) error {
+			upload, err := object.UploadObject(ctx, project, bucketName, "source", nil)
+			if err != nil {
+				return err
+			}
+			if _, err := upload.Write([]byte(strconv.Itoa(n))); err != nil {
+				return errs.Combine(err, upload.Abort())
+			}
+			if err := upload.SetCustomMetadata(ctx, uplink.CustomMetadata{"n": strconv.Itoa(n)}); err != nil {
+				return errs.Combine(err, upload.Abort())
+			}
+			return upload.Commit()
+		}
+		require.NoError(t, upload(0))
+
+		var stop atomic.Bool
+		var group errgroup.Group
+		for writer := range 3 {
+			group.Go(func() error {
+				for n := (writer + 1) * 1000000; !stop.Load(); n++ {
+					if err := upload(n); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		var copiers errgroup.Group
+		for copier := range 4 {
+			copiers.Go(func() error {
+				for i := range 25 {
+					key := fmt.Sprintf("copy-%d-%d", copier, i)
+					_, err := object.CopyObject(ctx, project, bucketName, "source", nil, bucketName, key, object.CopyObjectOptions{
+						UserData: func(source *object.VersionedObject) (metaclient.ObjectUserData, error) {
+							return metaclient.ObjectUserData{Custom: source.Custom}, nil
+						},
+					})
+					if errors.Is(err, uplink.ErrObjectNotFound) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+
+					data, err := planet.Uplinks[0].Download(ctx, planet.Satellites[0], bucketName, key)
+					if err != nil {
+						return err
+					}
+					stat, err := object.StatObject(ctx, project, bucketName, key, nil)
+					if err != nil {
+						return err
+					}
+					if string(data) != stat.Custom["n"] {
+						return errs.New("copy %s has the data of %s but the metadata of %s", key, data, stat.Custom["n"])
+					}
+				}
+				return nil
+			})
+		}
+		copyErr := copiers.Wait()
+		stop.Store(true)
+		require.NoError(t, errs.Combine(copyErr, group.Wait()))
 	})
 }
 

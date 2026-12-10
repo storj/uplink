@@ -13,7 +13,7 @@ require (
 	storj.io/common v0.0.0-20261203081919-838bb8e53224
 	storj.io/drpc v1.1.1
 	storj.io/infectious v1.1.0
-	storj.io/storj v1.167.0-rc.0.20261209003517-ee025da992fe
+	storj.io/storj v1.167.0-rc.0.20261210095548-0d8a059b86cb
 	storj.io/uplink v1.14.6-0.20261124125653-208dbcd34d2f
 )
 
