@@ -63,8 +63,8 @@ google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fw
 google.golang.org/protobuf v1.36.12/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
 gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c h1:Hei/4ADfdWqJk1ZMxUNpqntNwaWcugrBjAiHlqqRiVk=
 gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c/go.mod h1:JHkPIbrfpd72SG/EVd6muEfDQjcINNoR0C8j2r3qZ4Q=
-storj.io/common v0.0.0-20261203081919-838bb8e53224 h1:UQh9ut7o4/NAoh4kVP+SLFPX6gKFOfQlFxu3Y5aRsNQ=
-storj.io/common v0.0.0-20261203081919-838bb8e53224/go.mod h1:PzSR1X0faQrzm7Ed5usDHYKGt6irUqE6cdiu0mjH1gU=
+storj.io/common v0.0.0-20261214092722-dbbd1ac89624 h1:57QsxibymMENb+bW3zzE6ErbdWUTr64YvwULsjbs+Pg=
+storj.io/common v0.0.0-20261214092722-dbbd1ac89624/go.mod h1:PzSR1X0faQrzm7Ed5usDHYKGt6irUqE6cdiu0mjH1gU=
 storj.io/drpc v1.1.1 h1:KgIqITa0xxqikzGFopM3zd7dsq2zTYTmQ5QsyGmOV8M=
 storj.io/drpc v1.1.1/go.mod h1:TgCXFNc1OpxBZdCMtpybjNjkvr4h8VLWsRyEzDSyvvg=
 storj.io/eventkit v0.0.0-20261126151002-b51457980d73 h1:C09Bp+q3wO7QRA3isW69eUaPk556F+xPeZrOfsywcsE=
