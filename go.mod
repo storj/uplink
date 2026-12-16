@@ -10,7 +10,7 @@ require (
 	github.com/zeebo/errs v1.4.0
 	github.com/zeebo/mwc v0.0.7
 	github.com/zeebo/sudo v1.0.2
-	storj.io/common v0.0.0-20261203081919-838bb8e53224
+	storj.io/common v0.0.0-20261214092722-dbbd1ac89624
 	storj.io/drpc v1.1.1
 	storj.io/eventkit v0.0.0-20261126151002-b51457980d73
 	storj.io/infectious v1.1.0
