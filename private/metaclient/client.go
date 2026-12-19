@@ -371,6 +371,10 @@ type GetObjectParams struct {
 	// IncludeDeleteMarker asks the satellite to return the latest version when it's a delete
 	// marker, rather than to report the object as missing.
 	IncludeDeleteMarker bool
+
+	// NullVersion selects the object's null version: the unversioned version
+	// that predates versioning, or one written while versioning was suspended.
+	NullVersion bool
 }
 
 func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGetRequest {
@@ -382,6 +386,7 @@ func (params *GetObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectGet
 		RedundancySchemePerSegment: params.RedundancySchemePerSegment,
 		ReportMissingBucket:        params.ReportMissingBucket,
 		IncludeDeleteMarker:        params.IncludeDeleteMarker,
+		NullVersion:                params.NullVersion,
 	}
 }
 
@@ -866,6 +871,10 @@ type BeginDeleteObjectParams struct {
 
 	IfMatchStreamID storj.StreamID
 	IfMatch         []string
+
+	// NullVersion selects the object's null version: the unversioned version
+	// that predates versioning, or one written while versioning was suspended.
+	NullVersion bool
 }
 
 func (params *BeginDeleteObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectBeginDeleteRequest {
@@ -880,6 +889,7 @@ func (params *BeginDeleteObjectParams) toRequest(header *pb.RequestHeader) *pb.O
 		ReportMissingBucket:       params.ReportMissingBucket,
 		IfMatchStreamId:           optionalStreamID(params.IfMatchStreamID),
 		IfMatch:                   params.IfMatch,
+		NullVersion:               params.NullVersion,
 	}
 }
 
@@ -937,6 +947,7 @@ type RawDeleteObjectsItem struct {
 	Version            []byte
 	IfMatchStreamID    storj.StreamID
 	IfMatch            []string
+	NullVersion        bool
 }
 
 func (params *DeleteObjectsParams) toRequest(header *pb.RequestHeader) *pb.DeleteObjectsRequest {
@@ -953,6 +964,7 @@ func (params *DeleteObjectsParams) toRequest(header *pb.RequestHeader) *pb.Delet
 			ObjectVersion:      item.Version,
 			IfMatchStreamId:    optionalStreamID(item.IfMatchStreamID),
 			IfMatch:            item.IfMatch,
+			NullVersion:        item.NullVersion,
 		})
 	}
 	return req
@@ -972,8 +984,9 @@ func (params *DeleteObjectsParams) IsRetriable() bool { return false }
 
 // RawDeleteObjectsResultItem represents the result of an individual DeleteObjects deletion.
 type RawDeleteObjectsResultItem struct {
-	EncryptedObjectKey []byte
-	RequestedVersion   []byte
+	EncryptedObjectKey   []byte
+	RequestedVersion     []byte
+	RequestedNullVersion bool
 
 	Removed *DeleteObjectsResultItemRemoved
 	Marker  *DeleteObjectsResultItemMarker
@@ -1001,9 +1014,10 @@ func newDeleteObjectsResponse(pbResponse *pb.DeleteObjectsResponse) []RawDeleteO
 	resultItems := make([]RawDeleteObjectsResultItem, 0, len(pbResponse.Items))
 	for _, pbItem := range pbResponse.Items {
 		item := RawDeleteObjectsResultItem{
-			EncryptedObjectKey: pbItem.EncryptedObjectKey,
-			RequestedVersion:   pbItem.RequestedObjectVersion,
-			Status:             storj.DeleteObjectsStatus(pbItem.Status),
+			EncryptedObjectKey:   pbItem.EncryptedObjectKey,
+			RequestedVersion:     pbItem.RequestedObjectVersion,
+			RequestedNullVersion: pbItem.RequestedNullVersion,
+			Status:               storj.DeleteObjectsStatus(pbItem.Status),
 		}
 		if pbItem.Removed != nil {
 			item.Removed = &DeleteObjectsResultItemRemoved{
@@ -1630,6 +1644,10 @@ type DownloadObjectParams struct {
 	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
 	// rather than as a missing object.
 	ReportMissingBucket bool
+
+	// NullVersion selects the object's null version: the unversioned version
+	// that predates versioning, or one written while versioning was suspended.
+	NullVersion bool
 }
 
 func (params *DownloadObjectParams) toRequest(header *pb.RequestHeader) *pb.ObjectDownloadRequest {
@@ -1641,6 +1659,7 @@ func (params *DownloadObjectParams) toRequest(header *pb.RequestHeader) *pb.Obje
 		Range:               params.Range.toProto(),
 		ServerSideCopy:      params.ServerSideCopy,
 		ReportMissingBucket: params.ReportMissingBucket,
+		NullVersion:         params.NullVersion,
 	}
 }
 

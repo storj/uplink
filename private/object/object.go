@@ -533,6 +533,12 @@ type DownloadObjectOptions struct {
 	// ReportMissingBucket asks the satellite to report a missing bucket as ErrBucketNotFound,
 	// rather than as a missing object.
 	ReportMissingBucket bool
+
+	// NullVersion selects the object's null version: the unversioned version
+	// that predates versioning, or one written while versioning was suspended.
+	// version must be empty with it. Length must be negative to read the whole
+	// object, as with any other download that specifies a range.
+	NullVersion bool
 }
 
 // DownloadObject starts a download from the specific key and version. If version is empty latest object will be downloaded.
@@ -549,6 +555,7 @@ func DownloadObject(ctx context.Context, project *uplink.Project, bucket, key st
 			Range:               sr,
 			ServerSideCopy:      options.ServerSideCopy,
 			ReportMissingBucket: options.ReportMissingBucket,
+			NullVersion:         options.NullVersion,
 		}
 	}
 
