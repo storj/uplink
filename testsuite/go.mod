@@ -10,11 +10,11 @@ require (
 	github.com/zeebo/errs v1.4.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/sync v0.25.0
-	storj.io/common v0.0.0-20261203081919-838bb8e53224
+	storj.io/common v0.0.0-20261221130517-7851c833f776
 	storj.io/drpc v1.1.1
 	storj.io/infectious v1.1.0
-	storj.io/storj v1.167.0-rc.0.20261210095548-0d8a059b86cb
-	storj.io/uplink v1.14.6-0.20261124125653-208dbcd34d2f
+	storj.io/storj v1.168.1-0.20261222105724-6ad8dc6f80c0
+	storj.io/uplink v1.14.6-0.20261214102818-9e7a8a893841
 )
 
 require (
